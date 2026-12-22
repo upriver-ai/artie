@@ -1,0 +1,12 @@
+{
+  "name": "artie-team-pages",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs"
+  },
+  "dependencies": {
+    "@vercel/blob": "^2.9.0",
+    "@vercel/functions": "^3.4.3"
+  }
+}
