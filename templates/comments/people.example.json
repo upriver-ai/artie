@@ -1,0 +1,10 @@
+[
+  {
+    "id": "alex",
+    "name": "Alex Rivera",
+    "emails": ["alex@example.com"],
+    "github": ["alexrivera"],
+    "aliases": ["Alex"],
+    "slackUserId": "U0123456789"
+  }
+]
