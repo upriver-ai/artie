@@ -24,6 +24,10 @@ Follow the [public setup in the README](../README.md#public-destination-optional
 - Review generated HTML before sharing. Pages on a destination share an origin,
   and browsers execute the JavaScript in them. Keep secrets out of HTML and Git
   history.
+- For team comments, run `artie comments init` (or `artie init --create-repo --comments`)
+  and attach a private Vercel Blob store (`BLOB_READ_WRITE_TOKEN`). Pass `--author`
+  (or set `ARTIE_AUTHOR`) to stamp an explicit `<meta name="artie-author">` tag,
+  or `--no-comments` to opt out on a single page.
 
 For a global CLI install, run
 `npm install --global 'github:upriver-ai/artie#v0.1.0'`, then use `artie` directly.

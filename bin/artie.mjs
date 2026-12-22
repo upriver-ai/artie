@@ -4,23 +4,34 @@ import { basename, extname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { configName, findConfig, loadConfig, saveConfig, targetConfig, validateConfig } from '../lib/config.mjs';
 import { audienceLabel, renderPage, slugFor } from '../lib/page.mjs';
-import { checkDestination, createContentRepo, desiredBlob, livePage, pageUrl, pushPage, waitForPage } from '../lib/publish.mjs';
+import {
+  checkDestination,
+  createContentRepo,
+  desiredBlob,
+  installComments,
+  livePage,
+  pageUrl,
+  pushPage,
+  waitForPage,
+} from '../lib/publish.mjs';
 import { run } from '../lib/system.mjs';
 
 const help = `Artie publishes self-contained HTML to your Vercel projects.
 
   artie init --repo OWNER/REPO --scope SCOPE --project PROJECT --url https://HOST
-             [--create-repo] [--public]
+             [--create-repo] [--comments] [--public]
+  artie comments init
   artie publish FILE [--slug SLUG] [--author NAME] [--no-comments] [--public] [--wait SECONDS] [--json]
   artie status SLUG [--json]
   artie doctor [--json]
 
 Publishing defaults to Team only. Public · noindex requires --public.
+Comments are supported only on Team destinations.
 Use --wait 0 for one verification attempt (the default is 180 seconds).`;
 
 const option = {
   repo: { type: 'string' }, scope: { type: 'string' }, project: { type: 'string' },
-  url: { type: 'string' }, 'create-repo': { type: 'boolean' },
+  url: { type: 'string' }, 'create-repo': { type: 'boolean' }, comments: { type: 'boolean' },
   public: { type: 'boolean' }, slug: { type: 'string' }, wait: { type: 'string' },
   author: { type: 'string' }, 'no-comments': { type: 'boolean' },
   json: { type: 'boolean' },
@@ -50,16 +61,39 @@ function resultLine(result) {
 }
 
 async function init(args) {
-  const [values] = argumentsFor(args, ['repo', 'scope', 'project', 'url', 'create-repo', 'public']);
+  const [values] = argumentsFor(args, ['repo', 'scope', 'project', 'url', 'create-repo', 'comments', 'public']);
   const audience = values.public ? 'public' : 'team';
+  if (values.comments && audience !== 'team') {
+    throw new Error('Comments are supported only on team destinations.');
+  }
+  if (values.comments && !values['create-repo']) {
+    throw new Error('Use --comments with --create-repo, or run artie comments init for an existing team repo.');
+  }
   const path = resolve(configName);
   const prior = existsSync(path) ? loadConfig(path) : {};
   const target = targetConfig({ ...values, repository: values.repo }, audience);
   const config = validateConfig({ ...prior, [audience]: target });
-  if (values['create-repo']) await createContentRepo(target, audience);
+  if (values['create-repo']) await createContentRepo(target, audience, { comments: Boolean(values.comments) });
   saveConfig(path, config);
   console.log(`Saved ${audienceLabel(audience)} destination in ${configName}.`);
   console.log('Import the content repo in Vercel, then run artie doctor.');
+  if (values.comments) {
+    console.log('Attach a private Vercel Blob store (BLOB_READ_WRITE_TOKEN) to the team project.');
+    console.log('See docs/comments-architecture.md in the content repo to enable Sign in with Slack and notifications.');
+  }
+}
+
+async function comments(args) {
+  const [subcommand, ...rest] = args;
+  if (subcommand !== 'init' || rest.length > 0) {
+    throw new Error('Usage: artie comments init');
+  }
+  const target = configuredTargets().team;
+  await checkDestination(target, 'team');
+  const { state, url } = await installComments(target);
+  console.log(`Team comments scaffold ${state} for ${target.repository} (${url}).`);
+  console.log('Next: attach a private Vercel Blob store (BLOB_READ_WRITE_TOKEN) to the Vercel project.');
+  console.log('Optional: configure Sign in with Slack, people.json, and Slack DM / webhook env vars (see docs/comments-architecture.md in the content repo).');
 }
 
 function resolveAuthorMetadata(cliAuthor, commentsEnabled) {
@@ -168,6 +202,7 @@ async function main([command, ...args]) {
   }
   switch (command) {
     case 'init': await init(args); break;
+    case 'comments': await comments(args); break;
     case 'publish': await publish(args); break;
     case 'status': await inspect(args, false); break;
     case 'doctor': await inspect(args, true); break;

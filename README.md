@@ -101,6 +101,27 @@ Anyone with the public URL can open it. Artie adds a `noindex` response header
 to ask compliant search engines to omit it. Each page displays its audience as
 **Team only** or **Public · noindex**.
 
+### Team comments and notifications (optional)
+
+Team destinations can enable persistent inline comments (text-selection highlights,
+element anchoring, replies, edit/move/resolve) backed by private Vercel Blob,
+plus optional **Sign in with Slack** and Slack DM or signed webhook notifications.
+Public destinations never enable comments.
+
+```sh
+# Enable on an existing team destination (or pass --comments to artie init --create-repo)
+npm exec --no -- artie comments init
+```
+
+Then attach a private Vercel Blob store (`BLOB_READ_WRITE_TOKEN`) to the team
+Vercel project. To enable Sign in with Slack and Slack DM notifications, create a
+Slack app from `docs/slack-app-manifest.yaml` in the content repo, add a
+`people.json` roster (see `people.example.json`), and set the env vars documented
+in `docs/comments-architecture.md`.
+
+Skip comments on an individual page with `--no-comments`, or stamp an explicit
+author with `--author "Name"` (or `ARTIE_AUTHOR`).
+
 ### Give your agent the skill
 
 ```sh
