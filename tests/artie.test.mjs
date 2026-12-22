@@ -77,11 +77,19 @@ test('renderPage stamps escaped author and opt-out metadata on team pages withou
   assert.ok(rendered.includes('<meta name="artie-author-email" content="alex@example.com">'));
   assert.ok(rendered.includes('<meta name="artie-comments" content="off">'));
 
-  // Preserves explicit author meta if already in <head> and never stamps metadata on public pages
+  // Preserves explicit author declaration without injecting fallback publisher email,
+  // ignores hyphenated data-name attributes, and never stamps metadata on public pages
   const withHead = '<!doctype html><html><head><meta name="artie-author" content="Custom"><title>T</title></head><body></body></html>';
   const preserved = renderPage(withHead, 'team', { author: 'Other', authorEmail: 'o@example.com' });
   assert.ok(preserved.includes('content="Custom"'));
   assert.ok(!preserved.includes('content="Other"'));
+  assert.ok(!preserved.includes('o@example.com'));
+
+  const withSlack = '<!doctype html><html><head><meta name="artie-author-slack" content="UALEX001"></head><body></body></html>';
+  assert.ok(!renderPage(withSlack, 'team', { author: 'Other', authorEmail: 'o@example.com' }).includes('o@example.com'));
+
+  const withDataName = '<!doctype html><html><head><meta data-name="artie-author" content="decoy"></head><body></body></html>';
+  assert.ok(renderPage(withDataName, 'team', { author: 'Real' }).includes('<meta name="artie-author" content="Real">'));
 
   const pub = renderPage(html, 'public', { author: 'Alex', comments: false });
   assert.ok(!pub.includes('artie-author'));

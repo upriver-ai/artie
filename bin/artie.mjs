@@ -62,9 +62,15 @@ async function init(args) {
   console.log('Import the content repo in Vercel, then run artie doctor.');
 }
 
-function resolveAuthorMetadata(cliAuthor) {
-  const explicit = String(cliAuthor ?? process.env.ARTIE_AUTHOR ?? '').trim();
-  if (explicit) return { author: explicit, authorEmail: '' };
+function resolveAuthorMetadata(cliAuthor, commentsEnabled) {
+  if (cliAuthor !== undefined) {
+    const trimmed = String(cliAuthor).trim();
+    if (!trimmed) throw new Error('Pass a non-empty value for --author.');
+    return classifyExplicitAuthor(trimmed);
+  }
+  const envAuthor = String(process.env.ARTIE_AUTHOR ?? '').trim();
+  if (envAuthor) return classifyExplicitAuthor(envAuthor);
+  if (!commentsEnabled) return { author: '', authorEmail: '', authorSlack: '' };
   const readGit = (key) => {
     try {
       return run('git', ['config', key], { cwd: process.cwd() });
@@ -72,7 +78,17 @@ function resolveAuthorMetadata(cliAuthor) {
       return '';
     }
   };
-  return { author: readGit('user.name'), authorEmail: readGit('user.email') };
+  return { author: readGit('user.name'), authorEmail: readGit('user.email'), authorSlack: '' };
+}
+
+function classifyExplicitAuthor(value) {
+  if (/^[UW][A-Z0-9]{6,}$/i.test(value)) {
+    return { author: '', authorEmail: '', authorSlack: value.toUpperCase() };
+  }
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+    return { author: '', authorEmail: value.toLowerCase(), authorSlack: '' };
+  }
+  return { author: value, authorEmail: '', authorSlack: '' };
 }
 
 async function publish(args) {
@@ -90,8 +106,9 @@ async function publish(args) {
   const seconds = Number(values.wait ?? 180);
   const slug = slugFor(values.slug ?? basename(file, extension));
   const source = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file));
+  const commentsEnabled = !values['no-comments'];
   const pageOptions = audience === 'team'
-    ? { ...resolveAuthorMetadata(values.author), comments: !values['no-comments'] }
+    ? { ...resolveAuthorMetadata(values.author, commentsEnabled), comments: commentsEnabled }
     : {};
   const content = Buffer.from(renderPage(source, audience, pageOptions));
   const projectId = await checkDestination(target, audience);
