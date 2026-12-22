@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { targetConfig, validateConfig } from '../lib/config.mjs';
-import { gitBlob, hostingConfig, marker, renderPage, slugFor } from '../lib/page.mjs';
+import { commentsHostingConfig, gitBlob, hostingConfig, isAllowedHostingConfig, marker, renderPage, slugFor } from '../lib/page.mjs';
 import { livePage, pushPage } from '../lib/publish.mjs';
 
 const bin = fileURLToPath(new URL('../bin/artie.mjs', import.meta.url));
@@ -63,6 +63,44 @@ test('fragments render as HTML with the correct access label', () => {
   const result = renderPage('<h1>Report</h1>', 'public');
   assert.match(result, /^<!doctype html>/);
   assert.match(result, /<body>\n<aside[^>]*>Public · noindex<\/aside>\n<h1>/);
+});
+
+test('renderPage stamps escaped author and opt-out metadata on team pages without breaking doctype', () => {
+  const html = '<!doctype html><html><body><p>Hello</p></body></html>';
+  const rendered = renderPage(html, 'team', {
+    author: 'Alex "A" Rivera',
+    authorEmail: 'alex@example.com',
+    comments: false,
+  });
+  assert.ok(rendered.startsWith('<!doctype html><html><head>\n'));
+  assert.ok(rendered.includes('<meta name="artie-author" content="Alex &quot;A&quot; Rivera">'));
+  assert.ok(rendered.includes('<meta name="artie-author-email" content="alex@example.com">'));
+  assert.ok(rendered.includes('<meta name="artie-comments" content="off">'));
+
+  // Preserves explicit author declaration without injecting fallback publisher email,
+  // ignores hyphenated data-name attributes, and never stamps metadata on public pages
+  const withHead = '<!doctype html><html><head><meta name="artie-author" content="Custom"><title>T</title></head><body></body></html>';
+  const preserved = renderPage(withHead, 'team', { author: 'Other', authorEmail: 'o@example.com' });
+  assert.ok(preserved.includes('content="Custom"'));
+  assert.ok(!preserved.includes('content="Other"'));
+  assert.ok(!preserved.includes('o@example.com'));
+
+  const withSlack = '<!doctype html><html><head><meta name="artie-author-slack" content="UALEX001"></head><body></body></html>';
+  assert.ok(!renderPage(withSlack, 'team', { author: 'Other', authorEmail: 'o@example.com' }).includes('o@example.com'));
+
+  const withDataName = '<!doctype html><html><head><meta data-name="artie-author" content="decoy"></head><body></body></html>';
+  assert.ok(renderPage(withDataName, 'team', { author: 'Real' }).includes('<meta name="artie-author" content="Real">'));
+
+  const pub = renderPage(html, 'public', { author: 'Alex', comments: false });
+  assert.ok(!pub.includes('artie-author'));
+  assert.ok(!pub.includes('artie-comments'));
+});
+
+test('commentsHostingConfig is accepted only for team destinations', () => {
+  assert.equal(isAllowedHostingConfig(hostingConfig, 'team'), true);
+  assert.equal(isAllowedHostingConfig(commentsHostingConfig, 'team'), true);
+  assert.equal(isAllowedHostingConfig(hostingConfig, 'public'), true);
+  assert.equal(isAllowedHostingConfig(commentsHostingConfig, 'public'), false);
 });
 
 test('checks public pages for matching content and signed-out noindex', async (t) => {
