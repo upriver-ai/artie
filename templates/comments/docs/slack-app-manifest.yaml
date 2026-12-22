@@ -1,11 +1,11 @@
-# Reusable Slack App manifest for Scratch Pages / Artie Comments.
+# Reusable Slack App manifest for Artie Comments.
 #
 # Setup:
 # 1. Go to https://api.slack.com/apps -> "Create New App" -> "From a manifest".
 # 2. Pick your Slack workspace, paste this YAML, and replace YOUR_DEPLOYMENT_DOMAIN
-#    with your canonical origin (e.g. share-git-pages-yourorg.vercel.app).
+#    with your team project's canonical domain (e.g. team-artifacts.vercel.app).
 # 3. Install the app to your workspace.
-# 4. Copy into Vercel Preview env vars:
+# 4. Copy into your Vercel team project's Production env vars (or Preview if using a preview branch):
 #    - SLACK_CLIENT_ID        (Basic Information -> App Credentials -> Client ID)
 #    - SLACK_CLIENT_SECRET    (Basic Information -> App Credentials -> Client Secret)
 #    - SLACK_BOT_TOKEN        (OAuth & Permissions -> Bot User OAuth Token, xoxb-...)

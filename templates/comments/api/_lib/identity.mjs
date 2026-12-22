@@ -23,13 +23,14 @@ function displayNameFromEmail(email) {
 }
 
 export function getIdentityConfig(env = process.env) {
+  const required = String(env.AUTH_REQUIRED || "").trim().toLowerCase() === "true";
   const slackCfg = getAuthConfig(env);
   if (slackCfg.enabled) {
     return {
       enabled: true,
       provider: "slack",
       providerLabel: "Slack",
-      required: slackCfg.required,
+      required,
       loginUrl: "/api/auth/slack/start",
       logoutUrl: "/api/auth/logout",
     };
@@ -39,7 +40,6 @@ export function getIdentityConfig(env = process.env) {
   if (emailHeader) {
     const nameHeader = (env.AUTH_TRUSTED_HEADER_NAME || "").trim().toLowerCase() || null;
     const providerLabel = (env.AUTH_PROVIDER_LABEL || "").trim() || "SSO";
-    const required = String(env.AUTH_REQUIRED || "").trim().toLowerCase() === "true";
     return {
       enabled: true,
       provider: "header",
@@ -52,11 +52,15 @@ export function getIdentityConfig(env = process.env) {
     };
   }
 
+  if (required) {
+    console.warn("AUTH_REQUIRED=true is set, but no identity provider is configured.");
+  }
+
   return {
     enabled: false,
     provider: null,
     providerLabel: null,
-    required: false,
+    required,
     loginUrl: null,
     logoutUrl: null,
   };
@@ -94,7 +98,7 @@ export function resolveIdentity(request, env = process.env) {
 
   if (cfg.provider === "header") {
     const email = cleanHeaderValue(request.headers.get(cfg.emailHeader), 160).toLowerCase();
-    if (!email || !email.includes("@")) {
+    if (!email || !/^[^\s,@]+@[^\s,@]+\.[^\s,@]+$/.test(email)) {
       return { auth, user: null };
     }
     const rawName = cfg.nameHeader ? cleanHeaderValue(request.headers.get(cfg.nameHeader), 60) : "";

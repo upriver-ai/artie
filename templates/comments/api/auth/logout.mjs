@@ -7,7 +7,7 @@ import { checkSameOrigin, clearSessionCookie, isSecureRequest } from "../_lib/au
 
 export function createLogoutHandler(env = process.env) {
   return async function POST(request) {
-    const originErr = checkSameOrigin(request);
+    const originErr = checkSameOrigin(request, env);
     if (originErr) {
       return new Response(JSON.stringify({ error: originErr }), {
         status: 403,

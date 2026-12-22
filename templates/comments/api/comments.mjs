@@ -254,7 +254,12 @@ function defaultSleep(ms) {
 let defaultBlobClientPromise = null;
 function loadDefaultBlobClient() {
   if (!defaultBlobClientPromise) {
-    defaultBlobClientPromise = import("@vercel/blob").then(({ get, put }) => ({ get, put }));
+    defaultBlobClientPromise = import("@vercel/blob")
+      .then(({ get, put }) => ({ get, put }))
+      .catch((err) => {
+        defaultBlobClientPromise = null;
+        throw err;
+      });
   }
   return defaultBlobClientPromise;
 }
@@ -504,7 +509,7 @@ export function createCommentsHandler(blobClient = defaultBlobClient, options = 
 
   async function POST(request) {
     try {
-      const originErr = checkSameOrigin(request);
+      const originErr = checkSameOrigin(request, env);
       if (originErr) {
         return jsonResponse({ error: originErr }, 403);
       }
@@ -531,6 +536,9 @@ export function createCommentsHandler(blobClient = defaultBlobClient, options = 
       }
 
       const { auth, user: session } = resolveIdentity(request, env);
+      if (auth.required && !auth.enabled) {
+        return jsonResponse({ error: "Authentication is required but not configured" }, 503);
+      }
       if (auth.required && !session) {
         const label = auth.providerLabel ? ` with ${auth.providerLabel}` : "";
         return jsonResponse({ error: `Sign in${label} to comment` }, 401);

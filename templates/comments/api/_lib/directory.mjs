@@ -47,7 +47,7 @@ export function isRealEmail(email) {
 }
 
 export function parseAuthorMapEnv(env = process.env) {
-  const authorMap = {};
+  const authorMap = Object.create(null);
   const rawMap = (env.SLACK_AUTHOR_MAP_JSON || "").trim();
   if (!rawMap) return authorMap;
   try {
@@ -125,26 +125,26 @@ export function findPersonInRoster(candidate, roster = PEOPLE_ROSTER) {
   return null;
 }
 
-export function isSamePerson(user, author, { roster = PEOPLE_ROSTER, authorMap = {} } = {}) {
+export function isSamePerson(user, author, { roster = PEOPLE_ROSTER, authorMap = Object.create(null) } = {}) {
   if (!user || !author) return false;
   const userSlack =
     extractSlackUserId(user.slackUserId) ||
     extractSlackUserId(user.externalIds?.slack) ||
     extractSlackUserId(user.userId);
   const authorSlack = extractSlackUserId(author.slackUserId);
-  if (userSlack && authorSlack && userSlack === authorSlack) return true;
+  if (userSlack && authorSlack) return userSlack === authorSlack;
 
   const userRoster = findPersonInRoster(user, roster);
   const authorRoster = findPersonInRoster(author, roster);
-  if (userRoster && authorRoster && userRoster.id && userRoster.id === authorRoster.id) {
-    return true;
+  if (userRoster?.id && authorRoster?.id) {
+    return userRoster.id === authorRoster.id;
   }
-  if (userSlack && authorRoster && extractSlackUserId(authorRoster.slackUserId) === userSlack) {
-    return true;
+  if (userSlack && authorRoster?.slackUserId) {
+    return extractSlackUserId(authorRoster.slackUserId) === userSlack;
   }
   if (userSlack) {
     for (const key of candidateLookupKeys(author)) {
-      if (authorMap[key] === userSlack) return true;
+      if (Object.hasOwn(authorMap, key) && authorMap[key] === userSlack) return true;
     }
   }
   if (user.email && author.email && normalizeKey(user.email) === normalizeKey(author.email)) {
@@ -201,9 +201,9 @@ export async function resolvePersonAddresses(
   }
 
   // 3. Optional SLACK_AUTHOR_MAP_JSON env override
-  if (!slackUserId) {
+  if (!slackUserId && authorMap) {
     for (const key of candidateLookupKeys(candidate)) {
-      if (authorMap[key]) {
+      if (Object.hasOwn(authorMap, key) && authorMap[key]) {
         slackUserId = authorMap[key];
         break;
       }

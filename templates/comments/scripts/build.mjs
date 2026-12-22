@@ -18,8 +18,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = process.cwd();
-const HAS_PUBLIC_DIR = fs.existsSync(path.join(ROOT, "public"));
-const STATIC_ROOT = HAS_PUBLIC_DIR ? path.join(ROOT, "public") : ROOT;
+const PUBLIC_DIR = path.join(ROOT, "public");
+const HAS_PUBLIC_DIR = Boolean(fs.statSync(PUBLIC_DIR, { throwIfNoEntry: false })?.isDirectory());
+const STATIC_ROOT = HAS_PUBLIC_DIR ? PUBLIC_DIR : ROOT;
 const DIST_DIR = path.join(ROOT, "dist");
 const SEED_PATH = path.join(ROOT, "page-authors.seed.json");
 const PEOPLE_PATH = path.join(ROOT, "people.json");
@@ -308,8 +309,10 @@ function loadSeedAuthors() {
 function walkStaticFiles(dir, relPrefix = "", out = [], topLevelRoot = true) {
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   for (const ent of entries) {
-    // Skip hidden dotfiles/dotdirs (except .well-known), .env*, and node_modules at every depth
-    if (ent.name === "node_modules") continue;
+    // Skip hidden dotfiles/dotdirs (except .well-known), .env*, people rosters, and node_modules at every depth
+    if (ent.name === "node_modules" || ent.name === "people.json" || ent.name === "people.example.json") {
+      continue;
+    }
     if (ent.name.startsWith(".") && ent.name !== ".well-known") continue;
     if (topLevelRoot && !relPrefix && IGNORED_TOP_LEVEL.has(ent.name)) continue;
     const abs = path.join(dir, ent.name);

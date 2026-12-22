@@ -7,7 +7,7 @@ This commenting stack is designed to run inside any private Vercel content repo
 
 Copy these paths into a content repo (or scaffold them from `artie init`):
 
-- `comments-widget.js`: Shadow DOM commenting UI (text selection, universal DOM
+- `public/comments-widget.js`: Shadow DOM commenting UI (text selection, universal DOM
   anchoring, author drag/move, edit/resolve/delete, and optional sign-in/watch UI).
 - `api/comments.mjs`: Private Vercel Blob store (`comments/<slug>.json`) with
   optimistic ETag concurrency, viewer-scoped ETags, verified ownership, and
@@ -34,7 +34,9 @@ Copy these paths into a content repo (or scaffold them from `artie init`):
    Optionally set `AUTH_REQUIRED=true` to require verified sign-in for mutations.
 2. **Trusted reverse-proxy headers** (Cloudflare Access, Tailscale, IAP,
    oauth2-proxy): set `AUTH_TRUSTED_HEADER_EMAIL` (and optional
-   `AUTH_TRUSTED_HEADER_NAME`, `AUTH_PROVIDER_LABEL`). No OAuth cookies needed.
+   `AUTH_TRUSTED_HEADER_NAME`, `AUTH_PROVIDER_LABEL`). Only enable this behind a
+   proxy that strips client-supplied copies of those headers; do not enable it
+   directly on an unproxied Vercel origin.
 3. **None (default)**: omit auth env vars; commenters enter a browser-cached name
    and no sign-in UI is shown.
 

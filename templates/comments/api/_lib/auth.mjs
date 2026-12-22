@@ -113,14 +113,15 @@ export function sanitizeReturnTo(raw) {
 }
 
 export function parseCookies(cookieHeader) {
-  const map = {};
+  const map = Object.create(null);
   if (!cookieHeader || typeof cookieHeader !== "string") return map;
   for (const part of cookieHeader.split(";")) {
     const idx = part.indexOf("=");
     if (idx <= 0) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key) map[key] = val;
+    // RFC 6265: more-specific cookies appear first; keep first occurrence.
+    if (key && !(key in map)) map[key] = val;
   }
   return map;
 }
@@ -287,32 +288,45 @@ export function resetAuthCachesForTest() {
   cachedBotTeamToken = null;
 }
 
-export function checkSameOrigin(request) {
+export function checkSameOrigin(request, env = process.env) {
   const fetchSite = (request.headers.get("sec-fetch-site") || "").trim().toLowerCase();
   if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
     return "Cross-site requests are not allowed";
   }
   const origin = (request.headers.get("origin") || "").trim();
+  if (!origin && fetchSite !== "same-origin") {
+    return "Origin header is required";
+  }
   if (origin) {
-    let originHost;
+    let parsedOrigin;
     try {
-      originHost = new URL(origin).host.toLowerCase();
+      parsedOrigin = new URL(origin);
     } catch {
       return "Invalid Origin header";
     }
-    const hosts = new Set();
+    const allowedOrigins = new Set();
+    const canonical = (env.APP_BASE_URL || "").trim().replace(/\/+$/, "");
+    if (canonical) {
+      try {
+        allowedOrigins.add(new URL(canonical).origin.toLowerCase());
+      } catch {
+        // Ignore malformed APP_BASE_URL.
+      }
+    }
     try {
-      hosts.add(new URL(request.url).host.toLowerCase());
+      allowedOrigins.add(new URL(request.url).origin.toLowerCase());
     } catch {
       // Ignore malformed request URL.
     }
-    for (const header of ["x-forwarded-host", "host"]) {
-      const val = request.headers.get(header);
-      if (!val) continue;
-      const first = val.split(",")[0]?.trim().toLowerCase();
-      if (first) hosts.add(first);
+    const reqOrigin = getRequestOrigin(request);
+    if (reqOrigin) {
+      try {
+        allowedOrigins.add(new URL(reqOrigin).origin.toLowerCase());
+      } catch {
+        // Ignore malformed origin.
+      }
     }
-    if (hosts.size > 0 && !hosts.has(originHost)) {
+    if (allowedOrigins.size > 0 && !allowedOrigins.has(parsedOrigin.origin.toLowerCase())) {
       return "Cross-origin requests are not allowed";
     }
   }

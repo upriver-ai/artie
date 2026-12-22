@@ -26,9 +26,15 @@
       document.body?.dataset?.commentPage ||
       document.querySelector('meta[name="comment-page"]')?.getAttribute("content") ||
       "";
+    let decodedPath = window.location.pathname;
+    try {
+      decodedPath = decodeURIComponent(window.location.pathname);
+    } catch {
+      // Keep raw pathname if percent-encoding is malformed.
+    }
     const raw = explicit.trim()
       ? explicit.trim()
-      : window.location.pathname
+      : decodedPath
           .replace(/^\/+/, "")
           .replace(/^p\//i, "")
           .replace(/\/+$/, "")

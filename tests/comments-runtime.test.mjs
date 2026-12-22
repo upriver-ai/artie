@@ -464,3 +464,79 @@ test("build.mjs builds Artie public/p/<slug>.html layout, injects widget, respec
   const peopleSrc = readFileSync(join(dir, "api/_generated/people.mjs"), "utf8");
   assert.ok(peopleSrc.includes('"UALEX001"'));
 });
+
+test("security regressions: AUTH_REQUIRED fail-closed, missing/scheme CSRF, prototype keys, conflicting IDs, and roster-linked mute", async () => {
+  const blob = makeFakeBlobClient();
+
+  // 1. AUTH_REQUIRED=true with missing provider env vars fails closed with 503
+  const reqOnlyHandler = createCommentsHandler(blob, { env: { AUTH_REQUIRED: "true" } });
+  const r503 = await reqOnlyHandler.POST(
+    new Request("https://team.example.com/api/comments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://team.example.com" },
+      body: JSON.stringify({ page: "demo", action: "create", author: "Anon", text: "Nope" }),
+    }),
+  );
+  assert.equal(r503.status, 503);
+
+  // 2. Missing both Origin and Sec-Fetch-Site or scheme mismatch rejected with 403
+  const openHandler = createCommentsHandler(blob, { env: {} });
+  const noOrigin = await openHandler.POST(
+    new Request("https://team.example.com/api/comments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ page: "demo", action: "create", author: "A", text: "B" }),
+    }),
+  );
+  assert.equal(noOrigin.status, 403);
+
+  const httpScheme = await openHandler.POST(
+    new Request("https://team.example.com/api/comments", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "http://team.example.com" },
+      body: JSON.stringify({ page: "demo", action: "create", author: "A", text: "B" }),
+    }),
+  );
+  assert.equal(httpScheme.status, 403);
+
+  // 3. Prototype property names ("constructor", "__proto__") never match authorMap
+  const protoRes = await resolvePersonAddresses(
+    { name: "constructor", email: null },
+    { roster: SAMPLE_ROSTER },
+  );
+  assert.equal(protoRes.slackUserId, null);
+
+  // 4. Conflicting Slack IDs with identical display names are never treated as the same person
+  assert.equal(
+    isSamePerson(
+      { userId: "slack:U111", slackUserId: "U111", name: "Same Name" },
+      { slackUserId: "U222", name: "Same Name" },
+      { roster: SAMPLE_ROSTER },
+    ),
+    false,
+  );
+
+  // 5. Muted header-SSO subscriber suppresses DM to their roster-linked GitHub-noreply author entry
+  const notifyRes = await dispatchCommentNotification({
+    event: "comment.created",
+    page: "doc",
+    comment: { id: "c_1", author: "Alex Rivera", text: "Hello", createdAt: "2026-12-22T00:00:00Z" },
+    actor: { userId: "slack:UALEX001", slackUserId: "UALEX001", name: "Alex Rivera" },
+    subscribers: [
+      { userId: "header:blair@example.com", name: "Blair Chen", email: "blair@example.com", muted: true },
+    ],
+    env: { SLACK_BOT_TOKEN: "xoxb-test" },
+    fetchImpl: async () => {
+      throw new Error("should not call Slack when sole recipient muted via roster email");
+    },
+    pageAuthorsMap: {
+      doc: {
+        path: "/p/doc",
+        title: "Doc",
+        authors: [{ name: "Blair Chen", email: "987654+blairc@users.noreply.github.com" }],
+      },
+    },
+    roster: SAMPLE_ROSTER,
+  });
+  assert.deepEqual(notifyRes.recipients, []);
+});

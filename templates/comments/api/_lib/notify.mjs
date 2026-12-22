@@ -8,6 +8,7 @@ import { PAGE_AUTHORS } from "../_generated/page-authors.mjs";
 import { PEOPLE_ROSTER } from "../_generated/people.mjs";
 import {
   extractSlackUserId,
+  findPersonInRoster,
   isRealEmail,
   isSamePerson,
   normalizeKey,
@@ -55,7 +56,8 @@ export function getNotificationConfig(env = process.env) {
 }
 
 export function getPageMetadata(pageSlug, pageAuthorsMap = PAGE_AUTHORS) {
-  const entry = pageAuthorsMap?.[pageSlug];
+  const entry =
+    pageAuthorsMap && Object.hasOwn(pageAuthorsMap, pageSlug) ? pageAuthorsMap[pageSlug] : null;
   if (!entry || typeof entry !== "object") {
     return {
       slug: pageSlug,
@@ -85,6 +87,7 @@ export async function collectRecipients({
   event,
   pageMeta,
   comment,
+  reply = null,
   subscribers = [],
   actor,
   cfg,
@@ -112,6 +115,7 @@ export async function collectRecipients({
 
   const mutedSlackIds = new Set();
   const mutedUserIds = new Set();
+  const mutedPersonIds = new Set();
   const mutedEmails = new Set();
   const activeSubs = [];
   for (const sub of subscribers) {
@@ -121,6 +125,15 @@ export async function collectRecipients({
       if (subSlackId) mutedSlackIds.add(subSlackId);
       if (sub.userId) mutedUserIds.add(sub.userId);
       if (sub.email) mutedEmails.add(normalizeKey(sub.email));
+      const rosterHit = findPersonInRoster(sub, roster);
+      if (rosterHit) {
+        if (rosterHit.id) mutedPersonIds.add(rosterHit.id);
+        const rSlack = extractSlackUserId(rosterHit.slackUserId);
+        if (rSlack) mutedSlackIds.add(rSlack);
+        for (const e of rosterHit.emails || []) {
+          if (e) mutedEmails.add(normalizeKey(e));
+        }
+      }
     } else {
       activeSubs.push(sub);
     }
@@ -152,6 +165,7 @@ export async function collectRecipients({
       name: comment.author || "",
     });
     for (const r of comment.replies || []) {
+      if (reply?.id && r.id === reply.id) continue;
       candidateList.push({
         reason: "thread_participant",
         userId: r.authorId || null,
@@ -179,6 +193,7 @@ export async function collectRecipients({
 
     if (!slackUserId && !email && !personId) continue;
     if (slackUserId && mutedSlackIds.has(slackUserId)) continue;
+    if (personId && mutedPersonIds.has(personId)) continue;
     if (email && mutedEmails.has(normalizeKey(email))) continue;
     if (actorSlackId && slackUserId && slackUserId === actorSlackId) continue;
     if (actorPersonId && personId && personId === actorPersonId) continue;
@@ -237,6 +252,7 @@ export async function dispatchCommentNotification({
     event,
     pageMeta,
     comment,
+    reply,
     subscribers,
     actor,
     cfg,
