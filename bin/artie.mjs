@@ -5,12 +5,13 @@ import { parseArgs } from 'node:util';
 import { configName, findConfig, loadConfig, saveConfig, targetConfig, validateConfig } from '../lib/config.mjs';
 import { audienceLabel, renderPage, slugFor } from '../lib/page.mjs';
 import { checkDestination, createContentRepo, desiredBlob, livePage, pageUrl, pushPage, waitForPage } from '../lib/publish.mjs';
+import { run } from '../lib/system.mjs';
 
 const help = `Artie publishes self-contained HTML to your Vercel projects.
 
   artie init --repo OWNER/REPO --scope SCOPE --project PROJECT --url https://HOST
              [--create-repo] [--public]
-  artie publish FILE [--slug SLUG] [--public] [--wait SECONDS] [--json]
+  artie publish FILE [--slug SLUG] [--author NAME] [--no-comments] [--public] [--wait SECONDS] [--json]
   artie status SLUG [--json]
   artie doctor [--json]
 
@@ -21,6 +22,7 @@ const option = {
   repo: { type: 'string' }, scope: { type: 'string' }, project: { type: 'string' },
   url: { type: 'string' }, 'create-repo': { type: 'boolean' },
   public: { type: 'boolean' }, slug: { type: 'string' }, wait: { type: 'string' },
+  author: { type: 'string' }, 'no-comments': { type: 'boolean' },
   json: { type: 'boolean' },
 };
 
@@ -60,8 +62,21 @@ async function init(args) {
   console.log('Import the content repo in Vercel, then run artie doctor.');
 }
 
+function resolveAuthorMetadata(cliAuthor) {
+  const explicit = String(cliAuthor ?? process.env.ARTIE_AUTHOR ?? '').trim();
+  if (explicit) return { author: explicit, authorEmail: '' };
+  const readGit = (key) => {
+    try {
+      return run('git', ['config', key], { cwd: process.cwd() });
+    } catch {
+      return '';
+    }
+  };
+  return { author: readGit('user.name'), authorEmail: readGit('user.email') };
+}
+
 async function publish(args) {
-  const [values, file] = argumentsFor(args, ['public', 'slug', 'wait', 'json'], 1);
+  const [values, file] = argumentsFor(args, ['public', 'slug', 'author', 'no-comments', 'wait', 'json'], 1);
   const audience = values.public ? 'public' : 'team';
   const target = configuredTargets()[audience];
   if (!target) throw new Error('Set up a separate public destination with artie init --public.');
@@ -75,7 +90,10 @@ async function publish(args) {
   const seconds = Number(values.wait ?? 180);
   const slug = slugFor(values.slug ?? basename(file, extension));
   const source = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file));
-  const content = Buffer.from(renderPage(source, audience));
+  const pageOptions = audience === 'team'
+    ? { ...resolveAuthorMetadata(values.author), comments: !values['no-comments'] }
+    : {};
+  const content = Buffer.from(renderPage(source, audience, pageOptions));
   const projectId = await checkDestination(target, audience);
   const { state, sha, url } = await pushPage(target, audience, slug, content);
   const result = { audience: audienceLabel(audience), state, url, verified: false };
