@@ -8,6 +8,7 @@
  */
 import crypto from "node:crypto";
 import { checkSameOrigin, getRequestOrigin } from "./_lib/auth.mjs";
+import { isCustomEmojiShortcode, loadCustomEmojis, normalizeShortcode } from "./_lib/emojis.mjs";
 import { resolveIdentity } from "./_lib/identity.mjs";
 import {
   dispatchCommentNotification,
@@ -37,6 +38,8 @@ const GRAPHEME_SEGMENTER =
     ? new Intl.Segmenter("en", { granularity: "grapheme" })
     : null;
 const EMOJI_PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u;
+const EMOJI_FLAG_RE = /^\p{Regional_Indicator}{2}$/u;
+const EMOJI_KEYCAP_RE = /^[#*0-9]\uFE0F?\u20E3$/u;
 const EMOJI_FORBIDDEN_RE = /[\s\p{Cc}\p{Cs}<>&"']/u;
 
 const BASE_HEADERS = {
@@ -77,9 +80,19 @@ function cleanSingleLine(raw, maxLen) {
 function cleanEmoji(raw) {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > MAX_EMOJI_LEN) return "";
+  if (!trimmed) return "";
+  if (isCustomEmojiShortcode(trimmed)) {
+    return normalizeShortcode(trimmed);
+  }
+  if (trimmed.length > MAX_EMOJI_LEN) return "";
   if (EMOJI_FORBIDDEN_RE.test(trimmed)) return "";
-  if (!EMOJI_PICTOGRAPHIC_RE.test(trimmed)) return "";
+  if (
+    !EMOJI_PICTOGRAPHIC_RE.test(trimmed) &&
+    !EMOJI_FLAG_RE.test(trimmed) &&
+    !EMOJI_KEYCAP_RE.test(trimmed)
+  ) {
+    return "";
+  }
   if (GRAPHEME_SEGMENTER) {
     const segments = [...GRAPHEME_SEGMENTER.segment(trimmed)];
     if (segments.length !== 1) return "";
@@ -373,6 +386,7 @@ export function createCommentsHandler(blobClient = defaultBlobClient, options = 
   const scheduleBg = options.waitUntil || defaultWaitUntil;
   const notifyFn = options.notifyFn || dispatchCommentNotification;
   const pageAuthorsMap = options.pageAuthorsMap;
+  const staticEmojis = options.staticEmojis;
 
   function resolvePageMeta(page) {
     return pageAuthorsMap ? getPageMetadata(page, pageAuthorsMap) : getPageMetadata(page);
@@ -857,6 +871,14 @@ export function createCommentsHandler(blobClient = defaultBlobClient, options = 
         if (!emoji) return jsonResponse({ error: "Valid emoji is required" }, 400);
         if (!author) return jsonResponse({ error: "Name is required to react" }, 400);
 
+        const isCustom = isCustomEmojiShortcode(emoji);
+        const customEmojiMap = isCustom
+          ? await loadCustomEmojis({
+              env,
+              fetchImpl,
+              ...(staticEmojis !== undefined ? { staticEmojis } : {}),
+            })
+          : null;
         const actorId = session?.userId ? session.userId : `name:${author.toLowerCase()}`;
 
         return await mutateWithRetry(page, ctx, (comments) => {
@@ -882,6 +904,9 @@ export function createCommentsHandler(blobClient = defaultBlobClient, options = 
               }
               reacted = false;
             } else {
+              if (isCustom && !Object.hasOwn(customEmojiMap, emoji)) {
+                return { error: "Unknown custom emoji", status: 400 };
+              }
               if (group.users.length >= MAX_REACTORS_PER_EMOJI) {
                 return { error: "Reaction limit reached for this emoji", status: 400 };
               }
@@ -889,6 +914,9 @@ export function createCommentsHandler(blobClient = defaultBlobClient, options = 
               reacted = true;
             }
           } else {
+            if (isCustom && !Object.hasOwn(customEmojiMap, emoji)) {
+              return { error: "Unknown custom emoji", status: 400 };
+            }
             if (subject.reactions.length >= MAX_REACTION_EMOJIS) {
               return { error: "Too many distinct reactions on this item", status: 400 };
             }
