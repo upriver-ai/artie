@@ -8,6 +8,7 @@
  */
 import crypto from "node:crypto";
 import { checkSameOrigin, getRequestOrigin } from "./_lib/auth.mjs";
+import { isCustomEmojiShortcode, loadCustomEmojis, normalizeShortcode } from "./_lib/emojis.mjs";
 import { resolveIdentity } from "./_lib/identity.mjs";
 import {
   dispatchCommentNotification,
@@ -22,12 +23,24 @@ const EMPTY_ETAG = '"empty"';
 const MAX_COMMENTS = 500;
 const MAX_REPLIES = 50;
 const MAX_SUBSCRIBERS = 200;
+const MAX_REACTION_EMOJIS = 20;
+const MAX_REACTORS_PER_EMOJI = 200;
+const MAX_EMOJI_LEN = 16;
 const MAX_AUTHOR_LEN = 60;
 const MAX_TEXT_LEN = 2000;
 const MAX_ANCHOR_ID_LEN = 360;
 const MAX_ANCHOR_LABEL_LEN = 240;
 const MAX_QUOTE_LEN = 300;
 const MAX_CONFLICT_RETRIES = 5;
+
+const GRAPHEME_SEGMENTER =
+  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+    ? new Intl.Segmenter("en", { granularity: "grapheme" })
+    : null;
+const EMOJI_PICTOGRAPHIC_RE = /\p{Extended_Pictographic}/u;
+const EMOJI_FLAG_RE = /^\p{Regional_Indicator}{2}$/u;
+const EMOJI_KEYCAP_RE = /^[#*0-9]\uFE0F?\u20E3$/u;
+const EMOJI_FORBIDDEN_RE = /[\s\p{Cc}\p{Cs}<>&"']/u;
 
 const BASE_HEADERS = {
   "Cache-Control": "private, no-store",
@@ -62,6 +75,74 @@ function cleanText(raw, maxLen) {
 function cleanSingleLine(raw, maxLen) {
   if (typeof raw !== "string") return "";
   return raw.replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+
+function cleanEmoji(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (isCustomEmojiShortcode(trimmed)) {
+    return normalizeShortcode(trimmed);
+  }
+  if (trimmed.length > MAX_EMOJI_LEN) return "";
+  if (EMOJI_FORBIDDEN_RE.test(trimmed)) return "";
+  if (
+    !EMOJI_PICTOGRAPHIC_RE.test(trimmed) &&
+    !EMOJI_FLAG_RE.test(trimmed) &&
+    !EMOJI_KEYCAP_RE.test(trimmed)
+  ) {
+    return "";
+  }
+  if (GRAPHEME_SEGMENTER) {
+    const segments = [...GRAPHEME_SEGMENTER.segment(trimmed)];
+    if (segments.length !== 1) return "";
+  }
+  return trimmed;
+}
+
+function normalizeReactionUser(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const id = cleanText(raw.id ?? "", 120);
+  const name = cleanSingleLine(raw.name ?? "", MAX_AUTHOR_LEN);
+  if (!id || !name) return null;
+  return { id, name };
+}
+
+function normalizeReactions(raw) {
+  if (!Array.isArray(raw)) return [];
+  const byEmoji = new Map();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const emoji = cleanEmoji(entry.emoji);
+    if (!emoji) continue;
+    if (!byEmoji.has(emoji) && byEmoji.size >= MAX_REACTION_EMOJIS) continue;
+    const rawUsers = Array.isArray(entry.users) ? entry.users : [];
+    let userMap = byEmoji.get(emoji);
+    if (!userMap) {
+      userMap = new Map();
+      byEmoji.set(emoji, userMap);
+    }
+    for (const u of rawUsers) {
+      const clean = normalizeReactionUser(u);
+      if (!clean) continue;
+      if (!userMap.has(clean.id) && userMap.size >= MAX_REACTORS_PER_EMOJI) continue;
+      userMap.set(clean.id, clean);
+    }
+  }
+  const out = [];
+  for (const [emoji, userMap] of byEmoji.entries()) {
+    if (userMap.size > 0) {
+      out.push({ emoji, users: [...userMap.values()] });
+    }
+  }
+  return out;
+}
+
+function cloneReactions(list) {
+  return (Array.isArray(list) ? list : []).map((rx) => ({
+    emoji: rx.emoji,
+    users: (Array.isArray(rx.users) ? rx.users : []).map((u) => ({ ...u })),
+  }));
 }
 
 function cleanAvatarUrl(raw) {
@@ -138,6 +219,7 @@ function normalizeReply(raw) {
     text,
     createdAt: typeof raw.createdAt === "string" ? raw.createdAt : new Date(0).toISOString(),
     editedAt: typeof raw.editedAt === "string" && raw.editedAt ? raw.editedAt : null,
+    reactions: normalizeReactions(raw.reactions),
   };
 }
 
@@ -171,6 +253,7 @@ function normalizeComment(raw) {
     editedAt: typeof raw.editedAt === "string" && raw.editedAt ? raw.editedAt : null,
     resolved,
     resolvedAt: resolved && typeof raw.resolvedAt === "string" && raw.resolvedAt ? raw.resolvedAt : null,
+    reactions: normalizeReactions(raw.reactions),
     replies,
   };
 }
@@ -303,6 +386,7 @@ export function createCommentsHandler(blobClient = defaultBlobClient, options = 
   const scheduleBg = options.waitUntil || defaultWaitUntil;
   const notifyFn = options.notifyFn || dispatchCommentNotification;
   const pageAuthorsMap = options.pageAuthorsMap;
+  const staticEmojis = options.staticEmojis;
 
   function resolvePageMeta(page) {
     return pageAuthorsMap ? getPageMetadata(page, pageAuthorsMap) : getPageMetadata(page);
@@ -386,7 +470,11 @@ export function createCommentsHandler(blobClient = defaultBlobClient, options = 
       const state = await readCommentsState(page);
       const comments = state.comments.map((c) => ({
         ...c,
-        replies: c.replies.map((r) => ({ ...r })),
+        reactions: cloneReactions(c.reactions),
+        replies: c.replies.map((r) => ({
+          ...r,
+          reactions: cloneReactions(r.reactions),
+        })),
       }));
       const subscribers = state.subscribers.map((s) => ({ ...s }));
       const outcome = mutateFn(comments, subscribers);
@@ -634,6 +722,7 @@ export function createCommentsHandler(blobClient = defaultBlobClient, options = 
             editedAt: null,
             resolved: false,
             resolvedAt: null,
+            reactions: [],
             replies: [],
           };
           comments.push(item);
@@ -716,6 +805,7 @@ export function createCommentsHandler(blobClient = defaultBlobClient, options = 
             text,
             createdAt: new Date().toISOString(),
             editedAt: null,
+            reactions: [],
           };
           target.replies.push(reply);
           return {
@@ -767,6 +857,83 @@ export function createCommentsHandler(blobClient = defaultBlobClient, options = 
           target.xPct = xPct;
           target.yPct = yPct;
           return { status: 200, extra: { comment: target } };
+        });
+      }
+
+      if (action === "react") {
+        const commentId = String(body.commentId || "").trim();
+        const replyId = String(body.replyId || "").trim() || null;
+        const emoji = cleanEmoji(body.emoji);
+        const author = session
+          ? cleanSingleLine(session.name, MAX_AUTHOR_LEN)
+          : cleanSingleLine(body.author, MAX_AUTHOR_LEN);
+        if (!commentId) return jsonResponse({ error: "commentId is required" }, 400);
+        if (!emoji) return jsonResponse({ error: "Valid emoji is required" }, 400);
+        if (!author) return jsonResponse({ error: "Name is required to react" }, 400);
+
+        const isCustom = isCustomEmojiShortcode(emoji);
+        const customEmojiMap = isCustom
+          ? await loadCustomEmojis({
+              env,
+              fetchImpl,
+              ...(staticEmojis !== undefined ? { staticEmojis } : {}),
+            })
+          : null;
+        const actorId = session?.userId ? session.userId : `name:${author.toLowerCase()}`;
+
+        return await mutateWithRetry(page, ctx, (comments) => {
+          const target = comments.find((c) => c.id === commentId);
+          if (!target) return { error: "Comment not found", status: 404 };
+          let subject = target;
+          let reply = null;
+          if (replyId) {
+            reply = target.replies.find((r) => r.id === replyId);
+            if (!reply) return { error: "Reply not found", status: 404 };
+            subject = reply;
+          }
+          if (!Array.isArray(subject.reactions)) subject.reactions = [];
+          const groupIdx = subject.reactions.findIndex((rx) => rx.emoji === emoji);
+          let reacted = false;
+          if (groupIdx !== -1) {
+            const group = subject.reactions[groupIdx];
+            const uIdx = group.users.findIndex((u) => u.id === actorId);
+            if (uIdx !== -1) {
+              group.users.splice(uIdx, 1);
+              if (group.users.length === 0) {
+                subject.reactions.splice(groupIdx, 1);
+              }
+              reacted = false;
+            } else {
+              if (isCustom && !Object.hasOwn(customEmojiMap, emoji)) {
+                return { error: "Unknown custom emoji", status: 400 };
+              }
+              if (group.users.length >= MAX_REACTORS_PER_EMOJI) {
+                return { error: "Reaction limit reached for this emoji", status: 400 };
+              }
+              group.users.push({ id: actorId, name: author });
+              reacted = true;
+            }
+          } else {
+            if (isCustom && !Object.hasOwn(customEmojiMap, emoji)) {
+              return { error: "Unknown custom emoji", status: 400 };
+            }
+            if (subject.reactions.length >= MAX_REACTION_EMOJIS) {
+              return { error: "Too many distinct reactions on this item", status: 400 };
+            }
+            subject.reactions.push({
+              emoji,
+              users: [{ id: actorId, name: author }],
+            });
+            reacted = true;
+          }
+          return {
+            status: 200,
+            extra: {
+              reacted,
+              comment: target,
+              ...(reply ? { reply } : {}),
+            },
+          };
         });
       }
 

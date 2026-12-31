@@ -30,6 +30,11 @@ import { createLogoutHandler } from "../templates/comments/api/auth/logout.mjs";
 import { createSlackCallbackHandler } from "../templates/comments/api/auth/slack/callback.mjs";
 import { createSlackStartHandler } from "../templates/comments/api/auth/slack/start.mjs";
 import { createCommentsHandler } from "../templates/comments/api/comments.mjs";
+import { createEmojisHandler } from "../templates/comments/api/emojis.mjs";
+import {
+  normalizeEmojiMap,
+  resetEmojiCacheForTest,
+} from "../templates/comments/api/_lib/emojis.mjs";
 import { createMeHandler } from "../templates/comments/api/me.mjs";
 
 const SECRET = "test-session-secret-0123456789abcdef0123456789abcdef";
@@ -539,4 +544,358 @@ test("security regressions: AUTH_REQUIRED fail-closed, missing/scheme CSRF, prot
     roster: SAMPLE_ROSTER,
   });
   assert.deepEqual(notifyRes.recipients, []);
+});
+
+test("emoji reactions toggle on comments and replies, isolate signed-in identity, validate emoji, and survive concurrency", async () => {
+  const blob = makeFakeBlobClient();
+  const env = {
+    AUTH_SESSION_SECRET: "test-secret-reactions-1234567890",
+    SLACK_CLIENT_ID: "cid",
+    SLACK_CLIENT_SECRET: "csec",
+  };
+  let notifyCalls = 0;
+  const handler = createCommentsHandler(blob, {
+    env,
+    sleep: async () => {},
+    notifyFn: async () => {
+      notifyCalls += 1;
+      return { sent: true, recipients: [] };
+    },
+  });
+  const url = "https://team.example.com/api/comments";
+  const post = (body, extraHeaders = {}) =>
+    handler.POST(
+      new Request(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://team.example.com",
+          ...extraHeaders,
+        },
+        body: JSON.stringify(body),
+      }),
+    );
+
+  // Create root comment and a reply
+  const created = await post({
+    page: "rx-demo",
+    action: "create",
+    author: "Alex",
+    text: "Ship emoji reactions?",
+  });
+  assert.equal(created.status, 201);
+  const cid = (await created.json()).comment.id;
+
+  const replied = await post({
+    page: "rx-demo",
+    action: "reply",
+    commentId: cid,
+    author: "Blair",
+    text: "Yes please!",
+  });
+  assert.equal(replied.status, 201);
+  const rid = (await replied.json()).reply.id;
+  const notifyCountBeforeReact = notifyCalls;
+
+  // Unsigned user adds 👍, second unsigned user adds 👍 -> count 2
+  const r1 = await post({
+    page: "rx-demo",
+    action: "react",
+    commentId: cid,
+    emoji: "👍",
+    author: "Alex",
+  });
+  assert.equal(r1.status, 200);
+  const d1 = await r1.json();
+  assert.equal(d1.reacted, true);
+  assert.deepEqual(d1.comment.reactions, [
+    { emoji: "👍", users: [{ id: "name:alex", name: "Alex" }] },
+  ]);
+
+  const r2 = await post({
+    page: "rx-demo",
+    action: "react",
+    commentId: cid,
+    emoji: "👍",
+    author: "Blair",
+  });
+  assert.equal(r2.status, 200);
+  assert.equal((await r2.json()).comment.reactions[0].users.length, 2);
+
+  // Case-insensitive unsigned toggle removes Alex's reaction
+  const r3 = await post({
+    page: "rx-demo",
+    action: "react",
+    commentId: cid,
+    emoji: "👍",
+    author: "alex",
+  });
+  assert.equal(r3.status, 200);
+  const d3 = await r3.json();
+  assert.equal(d3.reacted, false);
+  assert.deepEqual(d3.comment.reactions, [
+    { emoji: "👍", users: [{ id: "name:blair", name: "Blair" }] },
+  ]);
+
+  // Removing last user deletes the emoji bucket completely
+  const r4 = await post({
+    page: "rx-demo",
+    action: "react",
+    commentId: cid,
+    emoji: "👍",
+    author: "Blair",
+  });
+  assert.equal(r4.status, 200);
+  assert.deepEqual((await r4.json()).comment.reactions, []);
+
+  // Verified Slack session overrides spoofed author and cannot be toggled off by unsigned same name
+  const alexCookie = createSessionCookie(
+    {
+      userId: "slack:UALEX001",
+      slackUserId: "UALEX001",
+      name: "Alex Rivera",
+      email: "alex@example.com",
+    },
+    { secret: env.AUTH_SESSION_SECRET },
+  ).split(";")[0];
+  const rSigned = await post(
+    {
+      page: "rx-demo",
+      action: "react",
+      commentId: cid,
+      emoji: "❤️",
+      author: "Spoofed Name",
+    },
+    { Cookie: alexCookie },
+  );
+  assert.equal(rSigned.status, 200);
+  assert.deepEqual((await rSigned.json()).comment.reactions, [
+    { emoji: "❤️", users: [{ id: "slack:UALEX001", name: "Alex Rivera" }] },
+  ]);
+
+  // Unsigned "Alex Rivera" adds a separate unsigned entry instead of removing signed-in Alex
+  const rUnsignedSame = await post({
+    page: "rx-demo",
+    action: "react",
+    commentId: cid,
+    emoji: "❤️",
+    author: "Alex Rivera",
+  });
+  assert.equal(rUnsignedSame.status, 200);
+  assert.equal((await rUnsignedSame.json()).comment.reactions[0].users.length, 2);
+
+  // Reply reaction works independently of root comment reactions
+  const rReply = await post({
+    page: "rx-demo",
+    action: "react",
+    commentId: cid,
+    replyId: rid,
+    emoji: "🎉",
+    author: "Blair",
+  });
+  assert.equal(rReply.status, 200);
+  const dReply = await rReply.json();
+  assert.equal(dReply.reacted, true);
+  assert.deepEqual(dReply.reply.reactions, [
+    { emoji: "🎉", users: [{ id: "name:blair", name: "Blair" }] },
+  ]);
+
+  // Invalid emojis, missing author, and unknown targets are rejected cleanly
+  for (const badEmoji of ["", "hello", "👍👀", "<script>👍", "123", "a👍"]) {
+    const badRes = await post({
+      page: "rx-demo",
+      action: "react",
+      commentId: cid,
+      emoji: badEmoji,
+      author: "Alex",
+    });
+    assert.equal(badRes.status, 400, `expected 400 for emoji ${JSON.stringify(badEmoji)}`);
+  }
+  assert.equal(
+    (await post({ page: "rx-demo", action: "react", commentId: cid, emoji: "🔥" })).status,
+    400,
+  );
+  assert.equal(
+    (
+      await post({
+        page: "rx-demo",
+        action: "react",
+        commentId: "c_missing",
+        emoji: "🔥",
+        author: "Alex",
+      })
+    ).status,
+    404,
+  );
+  assert.equal(
+    (
+      await post({
+        page: "rx-demo",
+        action: "react",
+        commentId: cid,
+        replyId: "r_missing",
+        emoji: "🔥",
+        author: "Alex",
+      })
+    ).status,
+    404,
+  );
+
+  // Concurrent distinct reactions both survive ETag optimistic concurrency retry
+  const [c1, c2] = await Promise.all([
+    post({ page: "rx-demo", action: "react", commentId: cid, emoji: "👀", author: "Alex" }),
+    post({ page: "rx-demo", action: "react", commentId: cid, emoji: "🔥", author: "Blair" }),
+  ]);
+  assert.equal(c1.status, 200);
+  assert.equal(c2.status, 200);
+  const finalGet = await handler.GET(new Request(`${url}?page=rx-demo`));
+  const finalComment = (await finalGet.json()).comments[0];
+  const emojis = finalComment.reactions.map((rx) => rx.emoji);
+  assert.ok(emojis.includes("👀"));
+  assert.ok(emojis.includes("🔥"));
+
+  // Reactions must not trigger Slack/webhook notifications
+  assert.equal(notifyCalls, notifyCountBeforeReact);
+});
+
+test("custom emojis: Slack emoji.list aliases, GET /api/emojis, :shortcode: reactions, keycaps/flags, and build.mjs emojis.json", async () => {
+  resetEmojiCacheForTest();
+
+  // Alias resolution, cycle protection, and non-HTTPS rejection
+  const normalized = normalizeEmojiMap({
+    party_parrot: "https://emoji.slack-edge.com/T1/party_parrot/abc.gif",
+    parrot: "alias:party_parrot",
+    loop_a: "alias:loop_b",
+    loop_b: "alias:loop_a",
+    evil: "javascript:alert(1)",
+    http_only: "http://example.com/e.png",
+  });
+  assert.equal(normalized[":party_parrot:"], "https://emoji.slack-edge.com/T1/party_parrot/abc.gif");
+  assert.equal(normalized[":parrot:"], "https://emoji.slack-edge.com/T1/party_parrot/abc.gif");
+  assert.equal(normalized[":loop_a:"], undefined);
+  assert.equal(normalized[":evil:"], undefined);
+  assert.equal(normalized[":http_only:"], undefined);
+
+  // GET /api/emojis merges Slack emoji.list + staticEmojis and enforces AUTH_REQUIRED
+  const fakeSlackFetch = async () =>
+    new Response(
+      JSON.stringify({
+        ok: true,
+        emoji: {
+          party_parrot: "https://emoji.slack-edge.com/T1/party_parrot/abc.gif",
+          shipit: "alias:party_parrot",
+        },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  const emojisHandler = createEmojisHandler({
+    env: { SLACK_BOT_TOKEN: "xoxb-custom-emoji-test" },
+    fetchImpl: fakeSlackFetch,
+    staticEmojis: { ":upriver:": "https://cdn.example.com/upriver.png" },
+  });
+  const eRes = await emojisHandler.GET(new Request("https://team.example.com/api/emojis"));
+  assert.equal(eRes.status, 200);
+  const eData = await eRes.json();
+  assert.equal(eData.emojis[":party_parrot:"], "https://emoji.slack-edge.com/T1/party_parrot/abc.gif");
+  assert.equal(eData.emojis[":shipit:"], "https://emoji.slack-edge.com/T1/party_parrot/abc.gif");
+  assert.equal(eData.emojis[":upriver:"], "https://cdn.example.com/upriver.png");
+
+  // Comments react accepts known :shortcode:, flags, and keycaps; rejects unknown :shortcode: on add
+  const blob = makeFakeBlobClient();
+  const handler = createCommentsHandler(blob, {
+    env: { SLACK_BOT_TOKEN: "xoxb-custom-emoji-test" },
+    fetchImpl: fakeSlackFetch,
+    staticEmojis: { ":upriver:": "https://cdn.example.com/upriver.png" },
+    sleep: async () => {},
+  });
+  const url = "https://team.example.com/api/comments";
+  const post = (body) =>
+    handler.POST(
+      new Request(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://team.example.com" },
+        body: JSON.stringify(body),
+      }),
+    );
+
+  const created = await post({ page: "custom-rx", action: "create", author: "Alex", text: "Test" });
+  const cid = (await created.json()).comment.id;
+
+  const rCustom = await post({
+    page: "custom-rx",
+    action: "react",
+    commentId: cid,
+    emoji: ":Party_Parrot:",
+    author: "Alex",
+  });
+  assert.equal(rCustom.status, 200);
+  assert.equal((await rCustom.json()).comment.reactions[0].emoji, ":party_parrot:");
+
+  const rUnknown = await post({
+    page: "custom-rx",
+    action: "react",
+    commentId: cid,
+    emoji: ":does_not_exist:",
+    author: "Alex",
+  });
+  assert.equal(rUnknown.status, 400);
+
+  // Keycap and flag Unicode emojis are accepted
+  const rKeycap = await post({
+    page: "custom-rx",
+    action: "react",
+    commentId: cid,
+    emoji: "1️⃣",
+    author: "Alex",
+  });
+  assert.equal(rKeycap.status, 200);
+  const rFlag = await post({
+    page: "custom-rx",
+    action: "react",
+    commentId: cid,
+    emoji: "🇺🇸",
+    author: "Alex",
+  });
+  assert.equal(rFlag.status, 200);
+
+  // Removing a previously stored custom emoji still succeeds even if it is later deleted from Slack
+  resetEmojiCacheForTest();
+  const emptyEmojiHandler = createCommentsHandler(blob, {
+    env: {},
+    staticEmojis: {},
+    sleep: async () => {},
+  });
+  const rRemoveRemoved = await emptyEmojiHandler.POST(
+    new Request(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://team.example.com" },
+      body: JSON.stringify({
+        page: "custom-rx",
+        action: "react",
+        commentId: cid,
+        emoji: ":party_parrot:",
+        author: "Alex",
+      }),
+    }),
+  );
+  assert.equal(rRemoveRemoved.status, 200);
+  assert.equal((await rRemoveRemoved.json()).reacted, false);
+
+  // build.mjs compiles emojis.json into api/_generated/emojis.mjs and excludes it from dist/
+  const dir = mkdtempSync(join(tmpdir(), "artie-emojis-build-"));
+  try {
+    mkdirSync(join(dir, "public/p"), { recursive: true });
+    writeFileSync(join(dir, "public/p/demo.html"), "<!doctype html><html><body>Hi</body></html>");
+    writeFileSync(
+      join(dir, "emojis.json"),
+      JSON.stringify({ party_parrot: "https://cdn.example.com/parrot.gif", bad: "http://nope" }),
+    );
+    execFileSync(process.execPath, [BUILD_SCRIPT], { cwd: dir, encoding: "utf8" });
+    assert.equal(existsSync(join(dir, "dist/emojis.json")), false);
+    const genSrc = readFileSync(join(dir, "api/_generated/emojis.mjs"), "utf8");
+    assert.ok(genSrc.includes('":party_parrot:"'));
+    assert.ok(!genSrc.includes("http://nope"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

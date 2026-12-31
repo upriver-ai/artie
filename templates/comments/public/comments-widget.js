@@ -55,6 +55,7 @@
     window.__artieCommentsInitialized = true;
 
     const API_URL = scriptEl?.dataset?.api || "/api/comments";
+    const EMOJIS_API_URL = scriptEl?.dataset?.emojisApi || "/api/emojis";
     const STORAGE_KEY = scriptEl?.dataset?.storageKey || "artie_comment_author";
     const LEGACY_STORAGE_KEY = (scriptEl?.dataset?.legacyStorageKey || "").trim();
     const POLL_MS = 30000;
@@ -68,6 +69,88 @@
       "#0891b2",
       "#4f46e5",
     ];
+    const QUICK_REACTIONS = ["👍", "👀", "❤️", "🎉", "🔥", "😂", "🙌", "🤔"];
+    const EMOJI_CATALOG = [
+      ["👍", "thumbs up yes ok approve lgtm +1"],
+      ["👎", "thumbs down no -1"],
+      ["👀", "eyes looking review watch"],
+      ["❤️", "heart love red"],
+      ["🎉", "tada party celebrate congrats"],
+      ["🔥", "fire lit hot"],
+      ["😂", "joy laugh funny lol"],
+      ["🙌", "raised hands hooray applause"],
+      ["🤔", "thinking hmm question"],
+      ["🚀", "rocket ship launch fast"],
+      ["💯", "100 hundred perfect agree"],
+      ["✅", "check done green yes verified"],
+      ["❌", "cross x no wrong cancel"],
+      ["👏", "clap applause bravo"],
+      ["🙏", "pray thanks please appreciate"],
+      ["💡", "bulb idea light tip"],
+      ["🤯", "mind blown exploding"],
+      ["🫡", "salute aye sir"],
+      ["🫶", "heart hands love thanks"],
+      ["✨", "sparkles magic clean shine"],
+      ["⚡", "zap lightning fast bolt"],
+      ["🎯", "dart target bullseye exact"],
+      ["🧠", "brain smart think"],
+      ["💪", "muscle strong flex"],
+      ["🤝", "handshake deal agree"],
+      ["👌", "ok hand nice perfect"],
+      ["🤙", "call me shaka cool"],
+      ["😎", "sunglasses cool"],
+      ["🥹", "holding back tears touched"],
+      ["😅", "sweat smile phew"],
+      ["🥲", "smiling tear"],
+      ["😮", "open mouth wow surprised"],
+      ["😬", "grimace awkward yikes"],
+      ["🫠", "melting face"],
+      ["🤷", "shrug dunno"],
+      ["🤦", "facepalm"],
+      ["💀", "skull dead lol"],
+      ["🤡", "clown"],
+      ["👻", "ghost"],
+      ["🤖", "robot bot ai"],
+      ["🐛", "bug issue defect"],
+      ["🔧", "wrench fix tool"],
+      ["🔒", "lock secure private"],
+      ["⚠️", "warning alert caution"],
+      ["🚨", "rotating light siren urgent"],
+      ["📌", "pushpin pin note"],
+      ["📝", "memo note write doc"],
+      ["📊", "chart data metrics"],
+      ["📈", "chart up growth stonks"],
+      ["📉", "chart down drop"],
+      ["💰", "money bag revenue"],
+      ["🏆", "trophy win winner"],
+      ["⭐", "star favorite"],
+      ["🌟", "glowing star"],
+      ["💎", "gem diamond"],
+      ["🎁", "gift present"],
+      ["☕", "coffee caffeine"],
+      ["🍕", "pizza"],
+      ["🍾", "champagne pop celebrate"],
+      ["🥂", "cheers toast"],
+      ["🍿", "popcorn drama watch"],
+      ["🌶️", "hot pepper spicy"],
+      ["🤌", "pinched fingers chef kiss"],
+      ["➕", "plus add"],
+      ["1️⃣", "one first 1"],
+      ["2️⃣", "two second 2"],
+      ["3️⃣", "three third 3"],
+      ["🇺🇸", "us flag usa"],
+    ];
+    const CUSTOM_SHORTCODE_RE = /^:[a-z0-9][a-z0-9_+-]{0,48}:$/i;
+    const UNICODE_EMOJI_RE = /\p{Extended_Pictographic}/u;
+    const FLAG_EMOJI_RE = /^\p{Regional_Indicator}{2}$/u;
+    const KEYCAP_EMOJI_RE = /^[#*0-9]\uFE0F?\u20E3$/u;
+    const EMOJI_FORBIDDEN_RE = /[\s\p{Cc}\p{Cs}<>&"']/u;
+    const GRAPHEME_SEG =
+      typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+        ? new Intl.Segmenter("en", { granularity: "grapheme" })
+        : null;
+    const REACT_ICON_SVG =
+      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>';
 
     // Speech-bubble pin cursor with bottom-left hotspot (4, 21)
     const PIN_CURSOR_SVG = encodeURIComponent(
@@ -180,6 +263,12 @@
       activePopover: null, // { mode: "new"|"view", commentId?, anchorId?, anchorLabel?, quote?, xPct, yPct, clientX, clientY }
       editingTarget: null,
       confirmDelete: null,
+      reactionPicker: null, // { commentId, replyId: null | string }
+      reactionQuery: "",
+      pendingReactionKey: null,
+      customEmojis: Object.create(null), // ":shortcode:" -> "https://..."
+      customEmojisLoaded: false,
+      customEmojisLoading: null,
       pendingSelection: null, // { quote, range, rect }
       hoveredLabel: null,
       syncStatus: "ok",
@@ -287,6 +376,240 @@
         return Boolean(state.user?.userId && state.user.userId === item.authorId);
       }
       return true;
+    }
+
+    function getCurrentReactorId() {
+      if (state.user?.userId) return state.user.userId;
+      const saved = getSavedAuthor().trim().toLowerCase();
+      return saved ? `name:${saved}` : null;
+    }
+
+    function hasUserReacted(rx) {
+      const me = getCurrentReactorId();
+      if (!me || !Array.isArray(rx?.users)) return false;
+      return rx.users.some((u) => u && u.id === me);
+    }
+
+    function formatReactionTooltip(rx, reacted) {
+      const names = (Array.isArray(rx?.users) ? rx.users : [])
+        .map((u) => u?.name)
+        .filter(Boolean);
+      const who =
+        names.length <= 6
+          ? names.join(", ")
+          : `${names.slice(0, 6).join(", ")} +${names.length - 6} more`;
+      return who ? `${who} (${reacted ? "click to remove" : "click to add"})` : "";
+    }
+
+    function isReactionPickerOpen(commentId, replyId = null) {
+      return Boolean(
+        state.reactionPicker &&
+          state.reactionPicker.commentId === commentId &&
+          (state.reactionPicker.replyId || null) === (replyId || null),
+      );
+    }
+
+    function isValidUnicodeEmoji(raw) {
+      if (typeof raw !== "string") return false;
+      const trimmed = raw.trim();
+      if (!trimmed || trimmed.length > 16 || EMOJI_FORBIDDEN_RE.test(trimmed)) return false;
+      if (
+        !UNICODE_EMOJI_RE.test(trimmed) &&
+        !FLAG_EMOJI_RE.test(trimmed) &&
+        !KEYCAP_EMOJI_RE.test(trimmed)
+      ) {
+        return false;
+      }
+      if (GRAPHEME_SEG) {
+        const segs = [...GRAPHEME_SEG.segment(trimmed)];
+        if (segs.length !== 1) return false;
+      }
+      return true;
+    }
+
+    function hasAnyCustomReaction(comments) {
+      for (const c of comments || []) {
+        for (const rx of c.reactions || []) {
+          if (CUSTOM_SHORTCODE_RE.test(rx.emoji || "")) return true;
+        }
+        for (const r of c.replies || []) {
+          for (const rx of r.reactions || []) {
+            if (CUSTOM_SHORTCODE_RE.test(rx.emoji || "")) return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function ensureCustomEmojisLoaded() {
+      if (state.customEmojisLoaded) return Promise.resolve(state.customEmojis);
+      if (state.customEmojisLoading) return state.customEmojisLoading;
+      state.customEmojisLoading = fetch(EMOJIS_API_URL, {
+        credentials: "same-origin",
+      })
+        .then((res) => (res.ok ? res.json().catch(() => null) : null))
+        .then((data) => {
+          const map = Object.create(null);
+          if (data && data.emojis && typeof data.emojis === "object") {
+            for (const [code, url] of Object.entries(data.emojis)) {
+              if (CUSTOM_SHORTCODE_RE.test(code) && typeof url === "string" && /^https:\/\//i.test(url)) {
+                map[code.toLowerCase()] = url;
+              }
+            }
+          }
+          state.customEmojis = map;
+          state.customEmojisLoaded = true;
+          return map;
+        })
+        .catch(() => {
+          state.customEmojisLoaded = true;
+          return state.customEmojis;
+        })
+        .finally(() => {
+          state.customEmojisLoading = null;
+          renderDrawer();
+          if (state.activePopover?.mode === "view" && !state.editingTarget && !state.confirmDelete) {
+            const cid = state.activePopover.commentId;
+            const draftText = $("replyText")?.value || "";
+            const draftAuthor = $("replyAuthor")?.value || "";
+            const hadSearchFocus = shadow.activeElement?.id === "reactionSearchInput";
+            const selStart = hadSearchFocus ? shadow.activeElement.selectionStart : null;
+            renderViewPopover(cid, false);
+            if (draftText && $("replyText")) $("replyText").value = draftText;
+            if (draftAuthor && $("replyAuthor")) $("replyAuthor").value = draftAuthor;
+            if (hadSearchFocus && $("reactionSearchInput")) {
+              $("reactionSearchInput").focus();
+              if (selStart !== null) {
+                $("reactionSearchInput").setSelectionRange(selStart, selStart);
+              }
+            }
+          }
+        });
+      return state.customEmojisLoading;
+    }
+
+    function renderEmojiGlyphHtml(emoji, sizeClass = "") {
+      const code = String(emoji || "");
+      if (CUSTOM_SHORTCODE_RE.test(code)) {
+        const key = code.toLowerCase();
+        const url = Object.hasOwn(state.customEmojis, key) ? state.customEmojis[key] : null;
+        if (url) {
+          return `<img class="reaction-custom-img${sizeClass ? ` ${sizeClass}` : ""}" src="${esc(url)}" alt="${esc(key)}" loading="lazy" referrerpolicy="no-referrer" />`;
+        }
+        return `<span class="reaction-shortcode">${esc(key)}</span>`;
+      }
+      return `<span class="reaction-emoji">${esc(code)}</span>`;
+    }
+
+    function computeReactionSearchMatches(queryRaw) {
+      const trimmed = String(queryRaw || "").trim();
+      const customKeys = Object.keys(state.customEmojis);
+      if (!trimmed) {
+        return {
+          directEmoji: null,
+          matches: customKeys.slice(0, 24).map((code) => ({ emoji: code, label: code })),
+          isCustomPreview: customKeys.length > 0,
+        };
+      }
+      const lower = trimmed.toLowerCase();
+      const bare = lower.replace(/^:+|:+$/g, "");
+      const directEmoji = isValidUnicodeEmoji(trimmed) ? trimmed : null;
+      const matches = [];
+      const seen = new Set();
+      if (directEmoji) {
+        matches.push({ emoji: directEmoji, label: directEmoji });
+        seen.add(directEmoji);
+      }
+      // Match custom workspace/repo emojis first if user typed a colon or exact prefix
+      for (const code of customKeys) {
+        if (matches.length >= 24) break;
+        const name = code.slice(1, -1);
+        if (name.includes(bare) || code.includes(lower)) {
+          if (!seen.has(code)) {
+            matches.push({ emoji: code, label: code });
+            seen.add(code);
+          }
+        }
+      }
+      for (const [em, keywords] of EMOJI_CATALOG) {
+        if (matches.length >= 24) break;
+        if (seen.has(em)) continue;
+        if (em === trimmed || keywords.includes(bare)) {
+          matches.push({ emoji: em, label: `${em} ${keywords.split(" ")[0]}` });
+          seen.add(em);
+        }
+      }
+      return { directEmoji, matches, isCustomPreview: false };
+    }
+
+    function renderReactionsHtml(commentId, reactions, { replyId = null, alwaysShowAdd = false } = {}) {
+      const list = Array.isArray(reactions)
+        ? reactions.filter((rx) => rx && rx.emoji && Array.isArray(rx.users) && rx.users.length > 0)
+        : [];
+      const pickerOpen = isReactionPickerOpen(commentId, replyId);
+      if (!alwaysShowAdd && list.length === 0 && !pickerOpen) return "";
+
+      const pillsHtml = list
+        .map((rx) => {
+          const reacted = hasUserReacted(rx);
+          const count = rx.users.length;
+          const tip = formatReactionTooltip(rx, reacted);
+          return `<button type="button" class="reaction-pill${reacted ? " reacted" : ""}" data-react-cid="${esc(commentId)}" data-react-rid="${esc(replyId || "")}" data-react-emoji="${esc(rx.emoji)}" title="${esc(tip)}" aria-pressed="${reacted}">${renderEmojiGlyphHtml(rx.emoji)}<span class="reaction-count">${count}</span></button>`;
+        })
+        .join("");
+
+      const reactedEmojis = new Set(list.filter((rx) => hasUserReacted(rx)).map((rx) => rx.emoji));
+      let pickerHtml = "";
+      if (pickerOpen) {
+        const { matches, isCustomPreview } = computeReactionSearchMatches(state.reactionQuery);
+        const resultsHtml = matches.length
+          ? `<div class="reaction-results" id="reactionResults">
+              ${isCustomPreview ? `<div class="reaction-section-label">Custom</div>` : ""}
+              <div class="reaction-grid">
+                ${matches
+                  .map(
+                    (m) =>
+                      `<button type="button" class="reaction-choice${reactedEmojis.has(m.emoji) ? " picked" : ""}" data-pick-cid="${esc(commentId)}" data-pick-rid="${esc(replyId || "")}" data-pick-emoji="${esc(m.emoji)}" title="${esc(m.label)}" aria-label="React with ${esc(m.label)}">${renderEmojiGlyphHtml(m.emoji, "lg")}</button>`,
+                  )
+                  .join("")}
+              </div>
+            </div>`
+          : state.reactionQuery.trim()
+            ? `<div class="reaction-empty" id="reactionResults">No matching emoji — paste any emoji to react</div>`
+            : "";
+
+        pickerHtml = `
+          <div class="reaction-picker" role="group" aria-label="Choose a reaction">
+            <div class="reaction-quick-row">
+              ${QUICK_REACTIONS.map(
+                (em) =>
+                  `<button type="button" class="reaction-choice${reactedEmojis.has(em) ? " picked" : ""}" data-pick-cid="${esc(commentId)}" data-pick-rid="${esc(replyId || "")}" data-pick-emoji="${esc(em)}" title="${esc(em)}" aria-label="React with ${esc(em)}">${esc(em)}</button>`,
+              ).join("")}
+            </div>
+            <input
+              type="text"
+              class="reaction-search"
+              id="reactionSearchInput"
+              placeholder="Search or paste any emoji..."
+              value="${esc(state.reactionQuery)}"
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="Search or paste custom emoji"
+            />
+            ${resultsHtml}
+          </div>
+        `;
+      }
+
+      return `
+        <div class="reactions-wrap${replyId ? " compact" : ""}">
+          <div class="reactions-bar">
+            ${pillsHtml}
+            <button type="button" class="reaction-add-btn${pickerOpen ? " active" : ""}" data-open-picker-cid="${esc(commentId)}" data-open-picker-rid="${esc(replyId || "")}" title="Add reaction" aria-label="Add reaction" aria-expanded="${pickerOpen}">${REACT_ICON_SVG}<span class="reaction-plus">+</span></button>
+          </div>
+          ${pickerHtml}
+        </div>
+      `;
     }
 
     function renderAvatarHtml(name, avatarUrl, sizeClass = "") {
@@ -1289,6 +1612,209 @@
           margin-top: -2px;
         }
 
+        /* Emoji reactions */
+        .reactions-wrap {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .reactions-wrap.compact {
+          margin-top: 2px;
+        }
+        .reactions-bar {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 5px;
+        }
+        .reaction-pill {
+          height: 24px;
+          padding: 0 7px;
+          border-radius: 999px;
+          border: 1px solid var(--line-strong);
+          background: var(--bg-subtle);
+          color: var(--ink);
+          font-size: 12px;
+          font-weight: 600;
+          line-height: 1;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+        }
+        .reaction-pill:hover:not(:disabled) {
+          background: var(--bg-hover);
+          border-color: var(--ink);
+        }
+        .reaction-pill.reacted {
+          background: var(--accent-soft);
+          border-color: rgba(37, 99, 235, 0.35);
+          color: var(--accent);
+        }
+        .reaction-pill.reacted:hover:not(:disabled) {
+          border-color: var(--accent);
+        }
+        .reaction-pill:disabled { opacity: 0.55; cursor: wait; }
+        .reaction-emoji { font-size: 13px; line-height: 1; }
+        .reaction-custom-img {
+          width: 15px;
+          height: 15px;
+          object-fit: contain;
+          display: inline-block;
+          vertical-align: middle;
+        }
+        .reaction-custom-img.lg { width: 18px; height: 18px; }
+        .reaction-shortcode {
+          font-size: 10.5px;
+          font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+          color: inherit;
+        }
+        .reaction-count { font-size: 11px; font-variant-numeric: tabular-nums; }
+        .reaction-add-btn {
+          height: 24px;
+          padding: 0 7px;
+          border-radius: 999px;
+          border: 1px dashed var(--line-strong);
+          background: transparent;
+          color: var(--muted);
+          font-size: 11px;
+          font-weight: 600;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          gap: 2px;
+          transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+        }
+        .reaction-add-btn:hover,
+        .reaction-add-btn.active {
+          border-style: solid;
+          border-color: var(--ink);
+          background: var(--bg-hover);
+          color: var(--ink);
+        }
+        .reaction-plus { font-size: 11px; line-height: 1; }
+        .reaction-picker {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          padding: 6px;
+          border-radius: 10px;
+          background: var(--bg);
+          border: 1px solid var(--line-strong);
+          box-shadow: var(--shadow-sm);
+          width: 100%;
+        }
+        .reaction-quick-row,
+        .reaction-grid {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 2px;
+        }
+        .reaction-results {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+          max-height: 92px;
+          overflow-y: auto;
+          padding-top: 2px;
+          border-top: 1px solid var(--line);
+        }
+        .reaction-section-label {
+          font-size: 10px;
+          font-weight: 600;
+          text-transform: uppercase;
+          letter-spacing: 0.04em;
+          color: var(--muted);
+          padding: 0 3px;
+        }
+        .reaction-search {
+          width: 100%;
+          height: 26px;
+          padding: 0 8px;
+          border-radius: 7px;
+          border: 1px solid var(--line-strong);
+          background: var(--bg-subtle);
+          color: var(--ink);
+          font-size: 11.5px;
+          outline: none;
+        }
+        .reaction-search:focus {
+          background: var(--bg);
+          border-color: var(--accent);
+          box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
+        }
+        .reaction-empty {
+          font-size: 11px;
+          color: var(--muted);
+          padding: 2px 3px;
+        }
+        .reaction-choice {
+          width: 28px;
+          height: 28px;
+          border-radius: 7px;
+          border: 1px solid transparent;
+          background: transparent;
+          font-size: 15px;
+          line-height: 1;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          transition: background 0.1s ease, transform 0.1s ease, border-color 0.1s ease;
+        }
+        .reaction-choice:hover {
+          background: var(--bg-hover);
+          transform: scale(1.12);
+        }
+        .reaction-choice.picked {
+          background: var(--accent-soft);
+          border-color: rgba(37, 99, 235, 0.35);
+        }
+        .reply-react-btn {
+          width: 22px;
+          height: 22px;
+          padding: 0;
+          border-radius: 6px;
+          border: 1px solid transparent;
+          background: transparent;
+          color: var(--muted);
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+        }
+        .reply-react-btn:hover,
+        .reply-react-btn.active {
+          background: var(--bg-hover);
+          color: var(--ink);
+        }
+        .d-reactions {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 4px;
+          margin-top: 2px;
+        }
+        .d-reaction-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 3px;
+          padding: 1px 6px;
+          border-radius: 999px;
+          border: 1px solid var(--line);
+          background: var(--bg-subtle);
+          font-size: 11px;
+          font-weight: 600;
+          color: var(--muted);
+        }
+        .d-reaction-pill.reacted {
+          background: var(--accent-soft);
+          border-color: rgba(37, 99, 235, 0.3);
+          color: var(--accent);
+        }
+
         /* Replies */
         .replies {
           border-top: 1px solid var(--line);
@@ -1768,12 +2294,20 @@
         if (mySeq !== state.syncSeq) return;
         if (newEtag) state.etag = newEtag;
         state.comments = Array.isArray(data.comments) ? data.comments : [];
+        if (!state.customEmojisLoaded && hasAnyCustomReaction(state.comments)) {
+          ensureCustomEmojisLoaded();
+        }
         applyMetaFromResponse(data);
         setSync("ok", "Synced");
         emitChange();
         renderMarkers();
         renderDrawer();
-        if (state.activePopover?.mode === "view" && !state.editingTarget && !state.confirmDelete) {
+        if (
+          state.activePopover?.mode === "view" &&
+          !state.editingTarget &&
+          !state.confirmDelete &&
+          !state.reactionPicker
+        ) {
           const exists = state.comments.some((c) => c.id === state.activePopover.commentId);
           if (exists) {
             const replyDraft = $("replyText")?.value || "";
@@ -2142,6 +2676,8 @@
       state.activePopover = null;
       state.editingTarget = null;
       state.confirmDelete = null;
+      state.reactionPicker = null;
+      state.reactionQuery = "";
       state.switchingAuthor = false;
       $("popover").classList.remove("open");
       updatePlacementUI();
@@ -2183,6 +2719,8 @@
       };
       state.editingTarget = null;
       state.confirmDelete = null;
+      state.reactionPicker = null;
+      state.reactionQuery = "";
       state.switchingAuthor = false;
       renderNewPopover();
       positionPopover(clientX, clientY);
@@ -2351,6 +2889,8 @@
       state.activePopover = { mode: "view", commentId, clientX, clientY };
       state.editingTarget = null;
       state.confirmDelete = null;
+      state.reactionPicker = null;
+      state.reactionQuery = "";
       state.switchingAuthor = false;
       renderViewPopover(commentId, true, exact);
       $("popover").classList.add("open");
@@ -2392,6 +2932,8 @@
             state.confirmDelete.commentId === c.id &&
             state.confirmDelete.replyId === r.id;
           const canEditReply = canEditItem(r);
+          const replyHasReactions = Array.isArray(r.reactions) && r.reactions.length > 0;
+          const replyPickerOpen = isReactionPickerOpen(c.id, r.id);
           return `
             <div class="reply-item" data-reply-id="${esc(r.id)}">
               <div class="reply-head">
@@ -2406,10 +2948,15 @@
                   }
                 </div>
                 ${
-                  !isEditingReply && !isConfirmingReplyDel && canEditReply
+                  !isEditingReply && !isConfirmingReplyDel
                     ? `<div class="inline-actions">
-                        <button type="button" class="text-btn" data-edit-reply="${esc(r.id)}">Edit</button>
-                        <button type="button" class="text-btn danger" data-del-reply="${esc(r.id)}">Delete</button>
+                        ${
+                          !replyHasReactions && !mustSignIn
+                            ? `<button type="button" class="reply-react-btn${replyPickerOpen ? " active" : ""}" data-open-picker-cid="${esc(c.id)}" data-open-picker-rid="${esc(r.id)}" title="Add reaction" aria-label="Add reaction to reply" aria-expanded="${replyPickerOpen}">${REACT_ICON_SVG}</button>`
+                            : ""
+                        }
+                        ${canEditReply ? `<button type="button" class="text-btn" data-edit-reply="${esc(r.id)}">Edit</button>` : ""}
+                        ${canEditReply ? `<button type="button" class="text-btn danger" data-del-reply="${esc(r.id)}">Delete</button>` : ""}
                       </div>`
                     : ""
                 }
@@ -2423,7 +2970,8 @@
                         <button type="submit" class="btn sm primary" id="saveEditBtn">Save</button>
                       </div>
                     </form>`
-                  : `<div class="reply-body">${esc(r.text)}</div>`
+                  : `<div class="reply-body">${esc(r.text)}</div>
+                     ${renderReactionsHtml(c.id, r.reactions, { replyId: r.id, alwaysShowAdd: false })}`
               }
               ${
                 isConfirmingReplyDel
@@ -2481,6 +3029,7 @@
                 </div>
               </form>`
             : `<div class="pop-msg ${c.resolved ? "resolved-text" : ""}">${esc(c.text)}</div>
+               ${renderReactionsHtml(c.id, c.reactions, { alwaysShowAdd: !mustSignIn })}
                ${
                  !isConfirmingMainDelete && (canEditMain || canMove)
                    ? `<div class="row-actions">
@@ -2547,6 +3096,127 @@
       }
 
       $("popClose").onclick = closePopover;
+
+      function rerenderPreservingReplyDraft() {
+        const draftText = $("replyText")?.value || "";
+        const draftAuthor = $("replyAuthor")?.value || "";
+        renderViewPopover(c.id, false);
+        if (draftText && $("replyText")) $("replyText").value = draftText;
+        if (draftAuthor && $("replyAuthor")) $("replyAuthor").value = draftAuthor;
+      }
+
+      async function handleReactionToggle(emoji, replyId = null, triggerEl = null) {
+        if (!emoji) return;
+        if (mustSignIn) {
+          showToast(`Sign in with ${loginLabel} to react`);
+          return;
+        }
+        const author = signedIn
+          ? state.user.name
+          : saveAuthor($("replyAuthor")?.value || getSavedAuthor());
+        if (!author) {
+          state.reactionPicker = null;
+          state.switchingAuthor = true;
+          rerenderPreservingReplyDraft();
+          showToast("Enter your name first to react");
+          $("replyAuthor")?.focus();
+          return;
+        }
+        const key = `${c.id}|${replyId || ""}|${emoji}`;
+        if (state.pendingReactionKey === key) return;
+        const token = state.popoverToken;
+        state.pendingReactionKey = key;
+        if (triggerEl) triggerEl.disabled = true;
+        try {
+          await mutateComments({
+            action: "react",
+            commentId: c.id,
+            ...(replyId ? { replyId } : {}),
+            emoji,
+            ...(signedIn ? {} : { author }),
+          });
+          if (!signedIn) {
+            state.switchingAuthor = false;
+            if (!state.drawerEditingAuthor) renderDrawerIdentity();
+          }
+          if (state.popoverToken === token) {
+            state.reactionPicker = null;
+            state.reactionQuery = "";
+            rerenderPreservingReplyDraft();
+          }
+        } catch (err) {
+          showToast(err.message || "Failed to update reaction");
+          if (state.popoverToken === token && triggerEl) {
+            triggerEl.disabled = false;
+          }
+        } finally {
+          if (state.pendingReactionKey === key) {
+            state.pendingReactionKey = null;
+          }
+        }
+      }
+
+      pop.querySelectorAll("[data-open-picker-cid]").forEach((btn) => {
+        btn.onclick = (ev) => {
+          ev.stopPropagation();
+          if (mustSignIn) {
+            showToast(`Sign in with ${loginLabel} to react`);
+            return;
+          }
+          const rid = btn.dataset.openPickerRid || null;
+          const opening = !isReactionPickerOpen(c.id, rid);
+          state.reactionPicker = opening ? { commentId: c.id, replyId: rid } : null;
+          state.reactionQuery = "";
+          if (opening) ensureCustomEmojisLoaded();
+          rerenderPreservingReplyDraft();
+        };
+      });
+
+      const reactionSearchInput = $("reactionSearchInput");
+      if (reactionSearchInput && state.reactionPicker) {
+        const pickerRid = state.reactionPicker.replyId || null;
+        reactionSearchInput.addEventListener("input", () => {
+          state.reactionQuery = reactionSearchInput.value;
+          const pos = reactionSearchInput.selectionStart;
+          rerenderPreservingReplyDraft();
+          const nextInput = $("reactionSearchInput");
+          if (nextInput) {
+            nextInput.focus();
+            if (pos !== null) nextInput.setSelectionRange(pos, pos);
+          }
+        });
+        reactionSearchInput.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const raw = reactionSearchInput.value.trim();
+            if (!raw) return;
+            const { directEmoji, matches } = computeReactionSearchMatches(raw);
+            const chosen = directEmoji || matches[0]?.emoji || null;
+            if (chosen) {
+              handleReactionToggle(chosen, pickerRid);
+            } else {
+              showToast("Paste any emoji or pick a match");
+            }
+          }
+        });
+      }
+
+      pop.querySelectorAll("[data-react-emoji]").forEach((btn) => {
+        btn.onclick = (ev) => {
+          ev.stopPropagation();
+          const rid = btn.dataset.reactRid || null;
+          handleReactionToggle(btn.dataset.reactEmoji, rid, btn);
+        };
+      });
+
+      pop.querySelectorAll("[data-pick-emoji]").forEach((btn) => {
+        btn.onclick = (ev) => {
+          ev.stopPropagation();
+          const rid = btn.dataset.pickRid || null;
+          handleReactionToggle(btn.dataset.pickEmoji, rid, btn);
+        };
+      });
 
       $("popCopyLink").onclick = async () => {
         const deepUrl = `${window.location.origin}${window.location.pathname}${window.location.search}#comment-${c.id}`;
@@ -2967,6 +3637,17 @@
         .map((c) => {
           const idx = state.comments.indexOf(c) + 1;
           const repCount = (c.replies || []).length;
+          const rxList = Array.isArray(c.reactions)
+            ? c.reactions.filter((rx) => rx && rx.emoji && Array.isArray(rx.users) && rx.users.length > 0)
+            : [];
+          const drawerReactionsHtml = rxList.length
+            ? `<div class="d-reactions">${rxList
+                .map(
+                  (rx) =>
+                    `<span class="d-reaction-pill${hasUserReacted(rx) ? " reacted" : ""}">${renderEmojiGlyphHtml(rx.emoji)} <span>${rx.users.length}</span></span>`,
+                )
+                .join("")}</div>`
+            : "";
           return `
             <div class="d-item ${c.resolved ? "resolved" : ""}" data-cid="${esc(c.id)}">
               <div class="pop-meta">
@@ -2989,6 +3670,7 @@
               }
               ${c.quote ? `<div class="d-quote" title="${esc(c.quote)}">“${esc(c.quote)}”</div>` : ""}
               <div class="d-text">${esc(c.text)}</div>
+              ${drawerReactionsHtml}
             </div>
           `;
         })
@@ -3338,6 +4020,24 @@
           const cid = state.confirmDelete.commentId;
           state.confirmDelete = null;
           renderViewPopover(cid, false);
+          return;
+        }
+        if (state.reactionPicker) {
+          const cid = state.reactionPicker.commentId;
+          const draftText = $("replyText")?.value || "";
+          const draftAuthor = $("replyAuthor")?.value || "";
+          if (state.reactionQuery) {
+            state.reactionQuery = "";
+            renderViewPopover(cid, false);
+            if (draftText && $("replyText")) $("replyText").value = draftText;
+            if (draftAuthor && $("replyAuthor")) $("replyAuthor").value = draftAuthor;
+            $("reactionSearchInput")?.focus();
+            return;
+          }
+          state.reactionPicker = null;
+          renderViewPopover(cid, false);
+          if (draftText && $("replyText")) $("replyText").value = draftText;
+          if (draftAuthor && $("replyAuthor")) $("replyAuthor").value = draftAuthor;
           return;
         }
         if (state.movingCommentId) {
