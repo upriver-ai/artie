@@ -36,7 +36,7 @@ your existing authoring repo, where you create artifacts.
    the GitHub account linked to Vercel.
 
    ```sh
-   npm install --save-dev 'github:upriver-ai/artie#v0.1.0'
+   npm install --save-dev 'github:upriver-ai/artie#v0.2.0'
    ```
 
 2. **Run Artie’s setup command to create the private GitHub repo.** Replace

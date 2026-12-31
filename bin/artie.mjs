@@ -6,6 +6,7 @@ import { configName, findConfig, loadConfig, saveConfig, targetConfig, validateC
 import { audienceLabel, renderPage, slugFor } from '../lib/page.mjs';
 import {
   checkDestination,
+  commentsRuntimeStatus,
   createContentRepo,
   desiredBlob,
   installComments,
@@ -57,7 +58,8 @@ function configuredTargets() {
 
 function resultLine(result) {
   const details = result.error ? ` · ${result.error}` : '';
-  console.log(`${result.audience} · ${result.state} · ${result.url}${details}`);
+  const warn = result.warning ? ` · ${result.warning}` : '';
+  console.log(`${result.audience} · ${result.state} · ${result.url}${details}${warn}`);
 }
 
 async function init(args) {
@@ -175,6 +177,11 @@ async function inspect(args, doctor) {
       if (doctor) {
         result.verified = true;
         result.state = 'Ready';
+        if (audience === 'team') {
+          const runtime = commentsRuntimeStatus(target);
+          result.commentsRuntime = runtime.status;
+          if (runtime.warning) result.warning = runtime.warning;
+        }
       } else {
         const sha = desiredBlob(target, slug);
         result.verified = sha !== null && await livePage(target, projectId, audience, slug, sha);

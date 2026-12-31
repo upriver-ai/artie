@@ -86,10 +86,14 @@ test('installComments scaffolds team repo idempotently, supports publish, and bu
   assert.equal(readFileSync(join(built, 'vercel.json'), 'utf8'), commentsHostingConfig);
   assert.equal(existsSync(join(built, 'public/comments-widget.js')), true);
   assert.equal(existsSync(join(built, 'api/comments.mjs')), true);
+  assert.equal(existsSync(join(built, 'api/emojis.mjs')), true);
   assert.equal(existsSync(join(built, 'api/auth/slack/callback.mjs')), true);
   assert.equal(existsSync(join(built, 'people.example.json')), true);
+  const pkgVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+  assert.equal(readFileSync(join(built, '.artie-comments-version'), 'utf8'), `${pkgVersion}\n`);
 
   execFileSync(process.execPath, [join(built, 'scripts/build.mjs')], { cwd: built, encoding: 'utf8' });
+  assert.equal(existsSync(join(built, 'dist/.artie-comments-version')), false);
   assert.equal(readFileSync(join(built, 'dist/artie-check.txt'), 'utf8'), marker('team'));
   assert.ok(readFileSync(join(built, 'dist/p/review.html'), 'utf8').includes('/comments-widget.js'));
   assert.ok(!readFileSync(join(built, 'dist/index.html'), 'utf8').includes('/comments-widget.js'));
