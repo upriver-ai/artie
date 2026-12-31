@@ -1,6 +1,6 @@
 {
   "name": "@upriver-ai/artie",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Publish HTML artifacts from any coding agent to your own Vercel project.",
   "type": "module",
   "bin": { "artie": "bin/artie.mjs" },

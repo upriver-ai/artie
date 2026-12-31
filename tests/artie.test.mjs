@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { targetConfig, validateConfig } from '../lib/config.mjs';
+import { findConfig, saveConfig, targetConfig, validateConfig } from '../lib/config.mjs';
 import { commentsHostingConfig, gitBlob, hostingConfig, isAllowedHostingConfig, marker, renderPage, slugFor } from '../lib/page.mjs';
 import { livePage, pushPage } from '../lib/publish.mjs';
 
@@ -177,4 +177,32 @@ test('publish updates one slug in an isolated checkout and skips identical conte
   git(working, 'push', bare, 'HEAD:main');
   await assert.rejects(pushPage(team, 'team', 'elsewhere', updated), /unexpected path/);
   assert.equal(readFileSync(outside, 'utf8'), 'sensitive test data');
+});
+
+test('renderPage preserves fragment title and ignores script title tags, and findConfig respects ARTIE_CONFIG', (t) => {
+  const withTitle = renderPage('<title>Q4 Board Deck</title>\n<h1>Summary</h1>', 'team');
+  assert.match(withTitle, /<head>[\s\S]*<title>Q4 Board Deck<\/title>[\s\S]*<\/head>/);
+  assert.doesNotMatch(withTitle, /<body>[\s\S]*<title>/);
+
+  const scriptTitle = renderPage('<script>const s = "<title>Fake</title>";</script><h1>Real</h1>', 'team');
+  assert.match(scriptTitle, /<title>Shared artifact<\/title>/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'artie-env-cfg-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const customPath = join(dir, 'custom-artie.json');
+  saveConfig(customPath, {
+    team: {
+      repository: 'sample/team',
+      scope: 'sample',
+      project: 'team',
+      url: 'https://team.example.com',
+    },
+  });
+  const prev = process.env.ARTIE_CONFIG;
+  process.env.ARTIE_CONFIG = customPath;
+  t.after(() => (prev === undefined ? delete process.env.ARTIE_CONFIG : (process.env.ARTIE_CONFIG = prev)));
+  assert.equal(findConfig(), customPath);
+
+  process.env.ARTIE_CONFIG = join(dir, 'missing.json');
+  assert.throws(() => findConfig(), /ARTIE_CONFIG file not found/);
 });

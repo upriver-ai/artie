@@ -30,4 +30,4 @@ Follow the [public setup in the README](../README.md#public-destination-optional
   or `--no-comments` to opt out on a single page.
 
 For a global CLI install, run
-`npm install --global 'github:upriver-ai/artie#v0.1.0'`, then use `artie` directly.
+`npm install --global 'github:upriver-ai/artie#v0.2.0'`, then use `artie` directly.
