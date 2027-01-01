@@ -3999,6 +3999,15 @@
     });
 
     // Keyboard shortcuts
+    for (const type of ["keydown", "keyup", "keypress"]) {
+      shadow.addEventListener(type, (ev) => {
+        if (ev.key === "Escape") return;
+        if (isEditableTarget(ev.target)) {
+          ev.stopPropagation();
+        }
+      });
+    }
+
     document.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
         if (state.pendingSelection) {
@@ -4064,7 +4073,12 @@
       }
 
       if (ev.key.toLowerCase() === "c" && !ev.repeat && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
-        if (!isEditableTarget(getDeepActiveElement())) {
+        const originTarget = ev.composedPath ? ev.composedPath()[0] : ev.target;
+        if (
+          !state.activePopover &&
+          !isEditableTarget(originTarget) &&
+          !isEditableTarget(getDeepActiveElement())
+        ) {
           ev.preventDefault();
           setCommentMode(!state.commentMode);
         }
